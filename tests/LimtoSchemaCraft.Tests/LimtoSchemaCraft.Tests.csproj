@@ -19,6 +19,22 @@
     <ProjectReference Include="..\..\src\LimtoSchemaCraft.Core\LimtoSchemaCraft.Core.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <!-- Same default as the plugin project: the host checkout is not vendored. -->
+    <OpenLetheServerRoot Condition="'$(OpenLetheServerRoot)' == ''">E:\desktop\work\PortableLethe\server\src</OpenLetheServerRoot>
+    <HostPluginHostProject>$(OpenLetheServerRoot)\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj</HostPluginHostProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LimtoSchemaCraft.Plugin\LimtoSchemaCraft.Plugin.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(HostPluginHostProject)')">
+    <!-- Copied into the test output so the plugin assembly's IPlugin reference resolves the
+         same way it does in the real host. -->
+    <ProjectReference Include="$(HostPluginHostProject)" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

@@ -64,7 +64,7 @@ public class MapGeneratorTests
                 var bossType = section == 5 ? LimtoRoomType.FinalBoss : LimtoRoomType.SectionBoss;
                 Assert.Equal(1, rooms.Count(r => r.type == bossType));
             }
-            Assert.Single(map.rooms.Where(r => r.type == LimtoRoomType.Start));
+            Assert.Single(map.rooms, r => r.type == LimtoRoomType.Start);
         }
     }
 
