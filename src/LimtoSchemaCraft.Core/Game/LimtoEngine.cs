@@ -150,7 +150,7 @@ public sealed class LimtoEngine
             .Where(b => b.state == "CLEAR")
             .Select(b => b.bossKey)
             .ToHashSet(StringComparer.Ordinal);
-        var map = _maps.Generate(rng, clearedKeys);
+        var map = _maps.Generate(rng, clearedKeys, snap.record.bossStageUnlocked);
         if (map is null || map.rooms.Count == 0) return Reply.Fail(LimtoError.MapFailed, "map generation failed");
 
         var run = new RunState
@@ -172,6 +172,7 @@ public sealed class LimtoEngine
         };
         // `bossClearsAtStart` is the account's boss progress at the moment the run starts;
         // the wire reports it as {bossKey, state: CLEAR|ENCOUNTER, count}.
+        run.bossStageUnlockedBase = snap.record.bossStageUnlocked;
         run.bossClearsAtStart = snap.record.bossClearList
             .Select(b => new WireBossClear { bossKey = b.bossKey, state = b.state, count = b.count })
             .ToList();
@@ -767,6 +768,16 @@ public sealed class LimtoEngine
             }
         }
 
+        // Stage 2 is opened by the stage-1 event's unlock option; stage 3 by clearing
+        // BLACKCLOUD (stage 2's final boss), which is the prerequisite the wire reports as
+        // `missingBossKeys: [BLACKCLOUD]` on the stage-3 unlock option.
+        var stage = Math.Max(snap.record.bossStageUnlocked, run.bossStageUnlocked);
+        var cleared = run.bossClearsAtStart
+            .Where(b => b.state == "CLEAR").Select(b => b.bossKey)
+            .ToHashSet(StringComparer.Ordinal);
+        if (stage >= 2 && cleared.Contains("BLACKCLOUD")) stage = Math.Max(stage, 3);
+        snap.record.bossStageUnlocked = Math.Clamp(stage, 0, 3);
+
         snap.record.playCount++;
         if (run.status == LimtoRunStatus.EndClear) snap.record.clearCount++;
         snap.record.bestSection = Math.Max(snap.record.bestSection, reached);
@@ -1159,19 +1170,38 @@ public sealed class LimtoEngine
             row = pool.Count > 0 ? run.Rng.Pick(pool) : null;
         }
 
-        var options = new List<WireEventOptionView>();
-        if (row is not null)
+        var rows = row is null ? new List<EventOptionRow>() : new List<EventOptionRow>(row.optionList);
+
+        // Stage 2 of the boss-event chain has a third option the client's table omits: the
+        // stage-3 unlock. Evidence: 8 of 19 captured event-202 states carry 3 options, and the
+        // blocked variant is `(202, 1, LOCKED, missingBossKeys ["BLACKCLOUD"])` — i.e. an option
+        // that unlocks stage 3 and needs BLACKCLOUD (stage 2's final boss) cleared first.
+        if (row is not null && row.id == 202)
         {
-            foreach (var opt in row.optionList)
+            var unlock = (_tables.Main?.eventList ?? new List<EventRow>())
+                .FirstOrDefault(e => string.Equals(e.kind, "boss", StringComparison.OrdinalIgnoreCase)
+                                     && e.bossStage == 3)
+                ?.optionList.FirstOrDefault();
+            rows.Insert(Math.Min(1, rows.Count), new EventOptionRow
             {
-                var view = new WireEventOptionView();
-                if (opt.hardshipTier is { } tier) view.hardship = MakeHardship(section, tier);
-                options.Add(view);
-            }
-            // A trailing empty option is the skip; boss rows have no skip.
-            if (!string.Equals(row.kind, "boss", StringComparison.OrdinalIgnoreCase))
-                options.Add(new WireEventOptionView());
+                id = 20201, label = "unlock stage 3", effect = "BossStageUnlock", unlockStage = 3,
+                requiredBossClears = new List<string> { "BLACKCLOUD" },
+            });
+            _ = unlock;
         }
+
+        var options = new List<WireEventOptionView>();
+        foreach (var opt in rows)
+        {
+            var view = new WireEventOptionView();
+            if (opt.hardshipTier is { } tier) view.hardship = MakeHardship(section, tier);
+            view.blockReason = BlockReasonFor(run, opt, out var missing);
+            if (missing is { Count: > 0 }) view.missingBossKeys = missing;
+            options.Add(view);
+        }
+        // A trailing empty option is the skip; boss rows have no skip.
+        if (row is null || !string.Equals(row.kind, "boss", StringComparison.OrdinalIgnoreCase))
+            options.Add(new WireEventOptionView());
         if (options.Count == 0) options.Add(new WireEventOptionView());
 
         return new WirePendingChoice
@@ -1286,7 +1316,9 @@ public sealed class LimtoEngine
         var def = _tables.PackDefinition(packId);
         if (cardType == LimtoCardType.Ego)
         {
-            var egos = _tables.Catalog?.egoIds ?? new List<int>();
+            var egos = def is { egoIds.Count: > 0 }
+                ? def.egoIds
+                : _tables.Catalog?.egoIds ?? new List<int>();
             var egoId = egos.Count > 0 ? run.Rng.Pick(egos) : 20101;
             return new WirePackCard
             {
@@ -1297,7 +1329,17 @@ public sealed class LimtoEngine
         }
 
         var candidates = _tables.Catalog?.personalityList ?? new List<PersonalityRow>();
-        if (def is not null && string.Equals(def.labelKind, "KEYWORD", StringComparison.OrdinalIgnoreCase))
+
+        // PACK_COST_WEIGHTED draws from the pack's own pool: pack 101 is Combustion and lists
+        // its 29 personalities explicitly. Label matching is only the fallback for a pack
+        // whose list is missing.
+        if (def is { personalityIds.Count: > 0 })
+        {
+            var owned = def.personalityIds.ToHashSet();
+            var pool = candidates.Where(p => owned.Contains(p.personalityId)).ToList();
+            if (pool.Count > 0) candidates = pool;
+        }
+        else if (def is not null && string.Equals(def.labelKind, "KEYWORD", StringComparison.OrdinalIgnoreCase))
         {
             var matched = candidates
                 .Where(p => p.keywords.Contains(def.labelCode, StringComparer.OrdinalIgnoreCase))
@@ -1329,8 +1371,17 @@ public sealed class LimtoEngine
     private void TakePersonality(RunState run, WirePackCard card, List<int>? dropSinnerIds)
     {
         var sinnerId = card.sinnerId ?? SinnerOf(card.id);
-        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId)
-                   ?? run.sinners.FirstOrDefault(s => s.personalityId == 0);
+        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId && s.personalityId != 0);
+
+        // `RosterCapBySegment` (5/7/9/12/12): a card may only *join* while the roster is under
+        // the current segment's cap. Replacing or upgrading an existing member is always fine.
+        // Without the cap the whole 12-slot roster could be filled from section 1, which made
+        // the early game much stronger than the wire's.
+        if (slot is null)
+        {
+            if (run.sinners.Count(s => s.personalityId != 0) >= RosterCap(run)) return;
+            slot = run.sinners.FirstOrDefault(s => s.personalityId == 0);
+        }
         if (slot is null) return;
 
         if (slot.personalityId == card.id)
@@ -1357,6 +1408,15 @@ public sealed class LimtoEngine
             slot.egos = new List<WireEgoSlot> { new() { egoId = 20000 + slot.sinnerId * 100 + 1, level = 3 } };
         if (slot.order == 0)
             slot.order = run.sinners.Count(s => s.order > 0) + 1;
+    }
+
+    /// <summary>`RosterCapBySegment` for the current segment (last entry past the table).</summary>
+    private int RosterCap(RunState run)
+    {
+        var caps = _tables.Dials.Scenario.RosterCapBySegment;
+        if (caps is not { Count: > 0 }) return int.MaxValue;
+        var idx = Math.Clamp(run.section - 1, 0, caps.Count - 1);
+        return caps[idx];
     }
 
     private static void ConvertToShard(RunState run, WirePackCard card)
@@ -1518,6 +1578,19 @@ public sealed class LimtoEngine
         {
             ApplyEventPick(run, pending, pick, req.selectedIndexes ?? new List<int>());
             FinishChoice(run);
+
+            // `PackKeyword` asks for a keyword and *then* opens a pack of it.
+            var pickedRow = FindEventRow(pending.eventId);
+            if (pickedRow is not null && pick.optionIndex is { } oi
+                && oi >= 0 && oi < pickedRow.optionList.Count
+                && OpensPack(pickedRow.optionList[oi]))
+            {
+                var band = Math.Clamp(run.section, 1, 6);
+                var pack = PickPackForReward(run,
+                    new WireRewardPack { minGrade = 1, maxGrade = band }, null);
+                run.pending = BuildPack(run, pending.roomId, pack, 0);
+                run.seq++;
+            }
             return ChoiceReply(run);
         }
 
@@ -1605,7 +1678,7 @@ public sealed class LimtoEngine
                 var want = option.unlockStage ?? 0;
                 if (want > 0 && HasBossClears(run, option.requiredBossClears))
                 {
-                    run.bossStageUnlocked = want;
+                    run.bossStageUnlocked = Math.Max(run.bossStageUnlocked, want);
                     run.bossChoice = new WireBossChoice { eventId = pending.eventId ?? 0 };
                     PlaceBossEventRoom(run, want);
                 }
@@ -1620,6 +1693,46 @@ public sealed class LimtoEngine
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Why an option cannot be taken, in the two words the wire uses: `LOCKED` (its
+    /// prerequisite is missing — `missingBossKeys` says which boss) and `NOT_ENOUGH_REROLL`
+    /// (it spends a reroll chance and the run has none). Null when the option is available.
+    /// </summary>
+    private string? BlockReasonFor(RunState run, EventOptionRow option,
+        out List<string>? missingBossKeys)
+    {
+        missingBossKeys = null;
+
+        var unmet = option.requiredBossClears?
+            .Where(key => run.bossClearsAtStart.FirstOrDefault(b => b.bossKey == key)
+                          is not { state: "CLEAR" })
+            .ToList();
+        if (unmet is { Count: > 0 })
+        {
+            missingBossKeys = unmet;
+            return BlockReason.Locked;
+        }
+
+        // `RerollToGeneric` and the pack-grade opener both spend one reroll chance: 34 of the
+        // captured event-8 states have exactly those two options blocked with this reason.
+        var spendsReroll = option.effect is "RerollToGeneric" or "PackGradeOpen";
+        if (spendsReroll && run.rerollChance <= 0) return BlockReason.NotEnoughReroll;
+
+        // Recruiting needs a free slot: `RosterCapBySegment` is the same cap `TakePersonality`
+        // enforces, so the option must read as blocked rather than silently do nothing.
+        if (option.effect is { } eff && eff.StartsWith("Recruit", StringComparison.Ordinal)
+            && run.sinners.Count(s => s.personalityId != 0) >= RosterCap(run))
+            return BlockReason.Locked;
+
+        // A pick whose candidate list would be empty is unplayable.
+        if (option.effect is { Length: > 0 } effect
+            && EventPickFor(run, option, 0) is { } pick
+            && (pick.ids is not { Count: > 0 } && pick.keys is not { Count: > 0 }))
+            return BlockReason.Locked;
+
+        return null;
     }
 
     /// <summary>Event effects that hand the player a pack instead of a flat resource.</summary>
@@ -1706,12 +1819,18 @@ public sealed class LimtoEngine
                                                      && r.type == LimtoRoomType.Rest);
         var dist = rest is null ? null : run.map.Distances(rest.id);
 
-        var candidates = run.map.rooms
-            .Where(r => r.section == section && r.type == LimtoRoomType.Normal
-                        && room_ok(r))
+        List<RunRoom> Pool(Func<RunRoom, bool> keep) => run.map.rooms
+            .Where(r => r.section == section && keep(r))
             .OrderBy(r => dist is not null && dist.TryGetValue(r.id, out var d) ? d : int.MaxValue)
             .ThenBy(r => r.id)
             .ToList();
+
+        // Same fallback as generation: a NORMAL room is preferred, but a section that the rule
+        // pass filled with ELITE/TEMPTATION still has to host the gated stage room.
+        var candidates = Pool(r => r.type == LimtoRoomType.Normal);
+        if (candidates.Count == 0)
+            candidates = Pool(r => r.type is LimtoRoomType.Elite or LimtoRoomType.Temptation
+                                         or LimtoRoomType.Event);
         if (candidates.Count == 0) return;
 
         var target = candidates[0];
@@ -1721,7 +1840,6 @@ public sealed class LimtoEngine
         target.packGrade = null;
         target.packs.Clear();
 
-        static bool room_ok(RunRoom r) => true;
     }
 
     private EventRow? FindEventRow(int? eventId) =>
@@ -1733,20 +1851,8 @@ public sealed class LimtoEngine
     private WireEventPick? EventPickFor(RunState run, EventOptionRow option, int optionIndex)
     {
         var effect = option.effect ?? "";
-        var isPick = effect.Contains("Pick", StringComparison.Ordinal)
-                     || effect.Contains("Keyword", StringComparison.Ordinal);
-        if (!isPick) return null;
-
-        var (kind, count) = effect switch
-        {
-            var e when e.Contains("Keyword", StringComparison.Ordinal) => ("KEYWORD", 1),
-            var e when e.StartsWith("Ego", StringComparison.Ordinal) => ("EGO", option.count ?? 1),
-            var e when e.Contains("Swap", StringComparison.Ordinal) => ("SWAP", option.count ?? 1),
-            var e when e.StartsWith("Recruit", StringComparison.Ordinal) => ("SINNER", option.count ?? 1),
-            var e when e.StartsWith("SyncUp", StringComparison.Ordinal) => ("PERSONALITY", option.count ?? 1),
-            var e when e.Contains("Affiliation", StringComparison.Ordinal) => ("SINNER", option.count ?? 1),
-            _ => ("SINNER", option.count ?? 1),
-        };
+        if (EventPickKinds.KindFor(effect) is not { } kind) return null;
+        var count = option.count ?? 1;
 
         var candidates = Math.Max(1, (int)(option.candidates ?? count));
         var pick = new WireEventPick { kind = kind, optionIndex = optionIndex, ids = new List<int>() };
@@ -1758,8 +1864,10 @@ public sealed class LimtoEngine
                 pick.keys = KeywordPool(run).Take(candidates).ToList();
                 break;
             case "SINNER":
+                // The corpus is unambiguous here: SINNER picks carry *sinner* ids
+                // (11, 4, 1, 10, ...), not personality ids.
                 pick.ids = run.sinners.Where(s => s.personalityId != 0)
-                    .Select(s => s.personalityId).Take(candidates).ToList();
+                    .Select(s => s.sinnerId).Take(candidates).ToList();
                 break;
             case "SWAP":
             {
@@ -1769,8 +1877,31 @@ public sealed class LimtoEngine
             }
             case "EGO":
             {
-                var egos = _tables.Catalog?.egoIds ?? new List<int>();
-                pick.ids = egos.Take(Math.Max(1, candidates)).ToList();
+                var owned = run.sinners.Where(s => s.egos is { Count: > 0 })
+                    .SelectMany(s => s.egos!).Select(e => e.egoId).ToHashSet();
+                pick.ids = (_tables.Catalog?.egoIds ?? new List<int>())
+                    .Where(id => !owned.Contains(id)).Take(Math.Max(1, candidates)).ToList();
+                break;
+            }
+            case "PERSONALITY" when effect.StartsWith("Recruit", StringComparison.Ordinal):
+            {
+                // Recruitment offers *new* personalities, and the pick carries the keyword
+                // they share (the corpus shows `keyword` on exactly the PERSONALITY picks).
+                var keyword = run.Rng.Pick(KeywordPool(run).ToList());
+                pick.keyword = keyword;
+                var roster = run.sinners.Where(s => s.personalityId != 0)
+                    .Select(s => s.personalityId).ToHashSet();
+                // A sinner can hold only one personality, so a recruit must be for a sinner who
+                // has none yet — otherwise the "join" would silently be a replacement.
+                var takenSinners = run.sinners.Where(s => s.personalityId != 0)
+                    .Select(s => s.sinnerId).ToHashSet();
+                pick.ids = (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
+                    .Where(p => p.keywords.Contains(keyword, StringComparer.OrdinalIgnoreCase)
+                                && !roster.Contains(p.personalityId)
+                                && !takenSinners.Contains(SinnerOf(p.personalityId)))
+                    .Select(p => p.personalityId)
+                    .Take(Math.Max(1, candidates))
+                    .ToList();
                 break;
             }
             default:
@@ -1801,6 +1932,38 @@ public sealed class LimtoEngine
         {
             switch (pick.kind)
             {
+                case "EGO":
+                {
+                    var ids = pick.ids;
+                    if (ids is null || idx < 0 || idx >= ids.Count) continue;
+                    EquipEgo(run, new WirePackCard
+                    {
+                        cardType = LimtoCardType.Ego, id = ids[idx], sinnerId = SinnerOf(ids[idx]),
+                    });
+                    break;
+                }
+                case "KEYWORD":
+                {
+                    // A keyword pick raises every roster member that carries it.
+                    var keys = pick.keys;
+                    if (keys is null || idx < 0 || idx >= keys.Count) continue;
+                    var keyword = keys[idx];
+                    foreach (var sinner in run.sinners.Where(s => s.personalityId != 0))
+                    {
+                        var row = _tables.Personality(sinner.personalityId);
+                        if (row is null) continue;
+                        if (!row.keywords.Contains(keyword, StringComparer.OrdinalIgnoreCase))
+                            continue;
+                        var before = sinner.sync;
+                        sinner.sync = Math.Clamp(sinner.sync + 1, 0, MaxSync);
+                        if (sinner.sync != before)
+                            _outcome.syncUps.Add(new WireSyncUpRecord
+                            {
+                                sinnerId = sinner.sinnerId, fromSync = before, toSync = sinner.sync,
+                            });
+                    }
+                    break;
+                }
                 case "SWAP":
                 {
                     var ids = pick.ids;
@@ -1814,18 +1977,59 @@ public sealed class LimtoEngine
                     break;
                 }
                 case "PERSONALITY":
-                case "SINNER":
                 {
                     var ids = pick.ids;
                     if (ids is null || idx < 0 || idx >= ids.Count) continue;
                     var sinner = run.sinners.FirstOrDefault(s => s.personalityId == ids[idx]);
-                    if (sinner is null) continue;
+                    if (sinner is null)
+                    {
+                        // Not on the roster: this is a recruitment, so the pick must join.
+                        TakePersonality(run, new WirePackCard
+                        {
+                            cardType = LimtoCardType.Personality, id = ids[idx],
+                            sinnerId = SinnerOf(ids[idx]), sync = 1,
+                        }, null);
+                        continue;
+                    }
                     var before = sinner.sync;
                     sinner.sync = Math.Clamp(sinner.sync + _tables.Dials.Scenario.GenericSyncAmount,
                         0, Math.Max(1, _tables.Dials.Scenario.MaxSync));
                     _outcome.syncUps.Add(new WireSyncUpRecord
                     {
                         sinnerId = sinner.sinnerId, fromSync = before, toSync = sinner.sync,
+                    });
+                    break;
+                }
+                case "SINNER":
+                {
+                    // `SwapAffiliation*`: the picked *sinner* has their personality replaced by
+                    // one from a different association.
+                    var ids = pick.ids;
+                    if (ids is null || idx < 0 || idx >= ids.Count) continue;
+                    var sinner = run.sinners.FirstOrDefault(s => s.sinnerId == ids[idx]);
+                    if (sinner is null || sinner.personalityId == 0) continue;
+                    var current = _tables.Personality(sinner.personalityId);
+                    var roster = run.sinners.Select(s => s.personalityId).ToHashSet();
+                    var pool = (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
+                        .Where(p => !roster.Contains(p.personalityId))
+                        .Where(p => current is null || !p.associations.Intersect(
+                            current.associations, StringComparer.OrdinalIgnoreCase).Any())
+                        .ToList();
+                    if (pool.Count == 0) continue;
+                    var next = run.Rng.Pick(pool);
+                    var from = sinner.personalityId;
+                    sinner.personalityId = next.personalityId;
+                    sinner.sync = 1;
+                    run.packStats.replaceCount++;
+                    run.replaceHistory.Add(new WireReplaceHistory
+                    {
+                        sinnerId = sinner.sinnerId, cardType = LimtoCardType.Personality,
+                        fromId = from, toId = next.personalityId,
+                    });
+                    _outcome.swaps.Add(new WireSwap
+                    {
+                        sinnerId = sinner.sinnerId, fromPersonalityId = from,
+                        fromSync = 1, personalityId = next.personalityId, sync = sinner.sync,
                     });
                     break;
                 }
@@ -1843,13 +2047,25 @@ public sealed class LimtoEngine
         if (effect.Contains("RerollToGeneric", StringComparison.Ordinal))
         {
             var ratio = Math.Max(1, _tables.Dials.Events.RerollToGenericRatio);
+            if (run.rerollChance > 0)
+            {
+                run.rerollChance--;
+                run.packStats.rerollChanceSpent++;
+            }
             run.universalShard += Math.Max(0, run.rerollChance / ratio);
             return;
         }
         if (effect.Contains("Pack", StringComparison.Ordinal))
         {
             // PACK_GRADE_OPEN / PACK_RANDOM / PACK_KEYWORD resolve into a PACK choice; the
-            // caller opens it through the normal pack path.
+            // caller opens it through the normal pack path. Only the grade opener costs a
+            // reroll chance (the wire blocks exactly it and RerollToGeneric with
+            // NOT_ENOUGH_REROLL).
+            if (effect == "PackGradeOpen" && run.rerollChance > 0)
+            {
+                run.rerollChance--;
+                run.packStats.rerollChanceSpent++;
+            }
             return;
         }
         if (effect.StartsWith("SyncUpRandom", StringComparison.Ordinal))

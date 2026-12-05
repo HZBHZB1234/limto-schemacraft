@@ -60,24 +60,30 @@
 
 ---
 
-## D-5 · 事件系统 —— 部分实现
+## D-5 · 事件系统 —— 主链已闭环，少数效果仍为近似
 
-`eventList`(11) 的 `optionList[].effect` 语义**未完全逆出**。
+`eventList` 共 11 行：8 行 `deck`（每行 2 个选项）+ 3 行 `boss`。
 
-**已做**：两阶段流程。第一阶段下发该行选项 + 一个尾随空选项（跳过）；
-选项的 `hardshipTier` 按 `hardshipTable` 转成 `{axis, percent}` 落进 `hardships`；
-需要目标的 effect（`*Pick` / `*Keyword`）会开第二阶段 `eventPick`，
-五类 `SINNER / SWAP / KEYWORD / EGO / PERSONALITY` 与抓包分布对应。
-跳过选项按 `skipPenaltyList` 加权抽一条（理智/泛用残片生效；体力·攻击等级·拼点威力
-是战斗侧属性，本服务端不追踪）。
-**已做（后续补齐）**：`PackRandom / PackKeyword / PackGradeOpen` 会在**事件房本身**开出卡包
-（线上 `EVENT→PACK` 110 次转移），由 `APackEventOptionOpensAPackOnTheEventRoom` 钉住。
-**未做**：`SwapAffiliation*` 的阵营语义、`costDeltaList` 的费用漂移、`EgoKeywordPick` /
-`RecruitPick` 的二级候选池筛选（见 D-7）、`RerollToGeneric` 的残片兑换语义。
-`LimtoChoicePenaltyDials.PenaltyEnabled = false`，所以完全不写 choicePenalties（与线上一致）。
+**已实现**：
+* 两阶段流程：第一阶段下发该行选项 + 一个尾随空选项（跳过）。语料里普通事件恒 3 项、
+  事件 8 为 4 项、201 为 5 项、203 为 2 项 —— 与表里的选项数一一对应。
+* `eventPick` 的五种 kind 与 id 域按语料：`SINNER` 带的是 **sinner id**（11/4/1/10…），
+  `SWAP`/`PERSONALITY` 是人格 id，`EGO` 是 EGO id，`KEYWORD` 只带 `keys`；`keyword` 字段只
+  出现在**招募类** PERSONALITY 挑选上。映射独立成 `Game/EventPickKinds.cs`，并由
+  `TheEffectToPickKindMappingCoversTheWholeSheetVocabulary` 对整张事件表的每个 effect 钉住。
+* 每种挑选都真生效：`SWAP` 换人；`PERSONALITY` 在队则 +1 sync、不在队则**招募入队**；
+  `EGO` 装进该 sinner 的 EGO 槽；`KEYWORD` 给所有带该关键词的在队成员 +1 sync；
+  `SINNER` 用"不同阵营"的人格替换该 sinner（并写 `result.swaps`）。
+* `PackRandom` / `PackKeyword` / `PackGradeOpen` 开卡包（`EVENT→PACK`，语料 110 次转移）；
+  `PackKeyword` 先选关键词再开包。
+* `hardship` 按 `hardshipTable` 生成（`axis: hp|dmg` + `percent`，与语料逐字一致）。
+* `blockReason` / `missingBossKeys` 按真实条件下发（见 D-19）。
 
----
-
+**未做（记为近似）**：
+* `SwapAffiliation*` 的官方阵营语义未知，我们是"挑一个不同阵营的人格替换掉"；
+* `costDeltaList` 的费用漂移**在 wire 上不存在**（任何对象都没有 `cost` 字段），因此不实现 ——
+  这不算缺口，是这个效果在服务端本来就不可见；
+* `SwapAllRandomCostUp` 与 `SwapOnePick` 的区别未建模（都按"换人"处理）。
 ## D-6 · 诱惑（TEMPTATION）代价 — 已闭环
 
 `temptationList.slotList[].costWeightList` 在线上**没有被使用**：253 次实测中
@@ -88,16 +94,13 @@
 
 ---
 
-## D-7 · `EVENT` 的 `eventPick` 目标筛选与 `blockReason` —— 部分实现
+## D-7 · `eventPick` 的候选池仍是本地近似
 
-`eventPick` 的候选列表目前是**本地生成**（从 roster / catalog 抽），不是官方那套
-筛选（等级、费用、阵营、`missingBossKeys`、`blockReason`）。
+候选列表由本地生成（roster / catalog / 卡包抽取），不是官方那套筛选（等级、费用、阵营）。
 
-**影响**：客户端会出现二级挑选界面，但候选池与官方不同；`blockReason` 恒不下发，
-所以不会被判为不可选。属可见但不阻塞的近似。
-
----
-
+**影响**：二级界面的候选**集合**与官服不同（数量对得上，具体人选不同）；但"能不能选"
+这一层现在是对的：`blockReason`（`LOCKED` / `NOT_ENOUGH_REROLL`）与 `missingBossKeys`
+都按真实条件下发（D-19）。
 ## D-8 · 战力（BuildPower）与协同（SchemaCraft）没有服务端实现（不需要）
 
 反编译证实二者是**纯客户端**计算（`LimtoBuildPower` / `LimtoSynergyCatalog` 只被 UI 调用，
@@ -185,9 +188,35 @@
 `bossStageUnlocked`（并动态放置该阶段事件房）、`bossDeclined`；
 `segmentBossKey/segmentBossSegment` 落成 `sectionBossOverrides` 并替换该段 Boss 敌人集。
 
+**阶段 3 的解锁条件已由语料定出**：阶段 2 事件（202）在线上有时是 3 个选项，被封锁时形状为
+`(202, 1, LOCKED, missingBossKeys [BLACKCLOUD])` —— 即"解锁阶段 3"要求先清掉 BLACKCLOUD
+（阶段 2 的最终 Boss）。我们补上了这个客户端表里没有的选项，并把 `bossStageUnlocked`
+持久化到账号，所以 `LERUSE` 路线现在可达（见 D-19）。
+
 **未复现**：`placement` 规则里 `outsideBand` / `MUST_PASS` / `NEW`（新建房间而非替换）
-三种放置模式；`BossChoicePolicy: HideAfterLock` 的隐藏策略；阶段 3 的解锁条件
-（表里 203 只有 `requiresUnlockedStage: 3`，没写谁解锁它，暂按"阶段 2 解锁后即可"处理）。
+三种放置模式 —— 目前一律是"把该段离 REST 最近的 NORMAL 房改成事件房"，
+`distance: [1,1]` 与 `types: [NORMAL]` 都满足，但跨带放置与"必经"约束没有实现；
+`BossChoicePolicy: HideAfterLock` 的隐藏策略也未做（我们只在解锁后才放置房间，
+玩家看不到"锁着的"事件房）。
+
+---
+
+## D-17 · 未使用的表项（记录，不是缺陷）
+
+**已接入（原列在这里）**：
+* `RosterCapBySegment [5,7,9,12,12]` —— 现在限制**入队**人数（替换/升级不受限）。
+  之前 12 个槽能从第 1 段就填满，直接造成"前强后弱"的体验偏差。
+* `PackDials` 的卡包**自有卡池**（`packDefinitionList[].personalityIds` / `egoIds`）——
+  现在按包内名单抽卡；之前是"按 label 过滤全 catalog"，label 对了但内容不对。
+
+**仍未使用**：
+`LevelPer*Win` / `StartLevel`（等级只影响战斗，客户端算）、`MaxGifts` / `GiftChoices`
+（`EgoGiftsEnabled=false`，礼物系统关闭）、`PackDials.ValueByGrade` /
+`CostAppearanceMultiplier` / `CardSyncCurve`（`PACK_COST_WEIGHTED` 的**成本加权**没做：
+包内候选按名单均匀抽，新卡 sync 固定 1）、`LimtoEventDials.BossChoicePolicy`、
+`MeasureOldCostMax`。
+
+---
 
 ---
 
@@ -201,11 +230,25 @@
 
 ---
 
-## D-17 · 未使用的表项（记录，不是缺陷）
+---
 
-以下 dial 值已装载但逻辑未用到，列出以免"看起来实现了"：
-`RosterCapBySegment`、`LevelPer*Win` / `StartLevel`（等级只影响战斗，客户端算）、
-`MaxGifts` / `GiftChoices`（`EgoGiftsEnabled=false`，礼物系统关闭）、
-`PackDials.ValueByGrade` / `CostAppearanceMultiplier` / `CardSyncCurve`（`PACK_COST_WEIGHTED`
-的权重细节：卡包**内**每张卡的抽取分布仍按 catalog 均匀抽）、
-`LimtoEventDials.BossChoicePolicy` / `HardshipModel`（后者已按 TwoAxis 实现）。
+## D-19 · 事件选项的 `blockReason` / `missingBossKeys`（已按语料实现）
+
+`state.pending.eventOptions[]` 上这两个字段真的存在（2 497 / 1 819 次），不是装饰。语料给的
+条件很干净：
+
+| 语料证据 | 我们的实现 |
+|---|---|
+| `(201, 3, LOCKED, missingBossKeys=[缺的 CLEANERS/RICARDO/ALLEY])` × 95 | 选项的 `requiredBossClears` 未满足 → `LOCKED` + 逐个列出缺的 key |
+| `(202, 1, LOCKED, [BLACKCLOUD])` × 3 | 同上：阶段 3 解锁选项要求先清 BLACKCLOUD |
+| `(8, 0, NOT_ENOUGH_REROLL)` × 7、`(8, 2, NOT_ENOUGH_REROLL)` × 18 | `RerollToGeneric` 与 `PackGradeOpen` 各花 1 点刷新机会，`rerollChance == 0` 时封锁 |
+| 其余选项从不带 `blockReason` | 没有候选的挑选也按 `LOCKED` 处理（语料无反例） |
+
+另外两件事一并记在这里：
+
+1. **阶段 2 的 Boss 事件（202）在线上有时是 3 个选项**（19 次里 8 次）。第三个是客户端表里
+   没有的"解锁阶段 3"；被封锁时的形状是 `(202, 1, LOCKED, [BLACKCLOUD])`。我们据此补上该
+   选项（`BossStageUnlock` / `unlockStage 3` / `requiredBossClears [BLACKCLOUD]`）。
+2. **阶段解锁要跨局持久化**：`bossStageUnlocked` 现在写进账号记录（阶段 2 由阶段 1 的解锁
+   选项开，阶段 3 由清掉 BLACKCLOUD 开），否则第二次启动后再也遇不到阶段 2/3 事件房，
+   `LERUSE` 这条最终 Boss 路线就等于不存在。

@@ -142,6 +142,10 @@ public sealed class RunState
     public List<WireBossClear> bossClearsAtStart = new();
     public int bossStageUnlocked;
     public bool bossDeclined;
+
+    /// <summary>Account-level unlocked stage at run start (not a wire field: the wire's
+    /// `bossStageUnlocked` only appears once an event actually unlocks a stage).</summary>
+    public int bossStageUnlockedBase;
     public List<WireSectionBossOverride> sectionBossOverrides = new();
     public string? sectionSetPoolKey;
     public int sectionSetPoolSection;
@@ -189,4 +193,9 @@ public sealed class RunRecord
     public List<WireAutoSelectDeck> decks = new();
 
     public List<WireBossClear> bossClearList = new();
+
+    /// <summary>Highest boss-event stage the account has unlocked (0 = none). Stage 2 is
+    /// opened by the stage-1 event's unlock option, stage 3 by clearing BLACKCLOUD, and the
+    /// number decides which boss-event rooms a new map is generated with.</summary>
+    public int bossStageUnlocked;
 }

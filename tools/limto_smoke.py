@@ -100,6 +100,8 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
     print(f"  start     : {rooms} rooms, seq={state['seq']}, "
           f"{len(state['sinners'])} sinner slots")
 
+    blocked: dict[str, int] = {}
+    pick_kinds: dict[str, int] = {}
     sections_seen: set[int] = set()
     chains: dict[str, int] = {}
     last_chain: str | None = None
@@ -158,6 +160,14 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
                 raise SystemExit(f"status CHOICE with no pending or temptation: {json.dumps(state)[:300]}")
 
             chains[kind] = chains.get(kind, 0) + 1
+            if kind == "EVENT":
+                for opt in pending.get("eventOptions") or []:
+                    reason = opt.get("blockReason")
+                    if reason:
+                        blocked[reason] = blocked.get(reason, 0) + 1
+                pk = pending.get("eventPick")
+                if pk and pk.get("kind"):
+                    pick_kinds[pk["kind"]] = pick_kinds.get(pk["kind"], 0) + 1
             if last_chain == "EVENT" and kind == "PACK":
                 chains["EVENT>PACK"] = chains.get("EVENT>PACK", 0) + 1
             last_chain = kind
@@ -191,6 +201,7 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
     print(f"  sections  : {sorted(sections_seen)}")
     print(f"  chains    : {chains}")
     print(f"  penalties : {len(state.get('rollPenalties') or [])}")
+    print(f"  blocked   : {blocked}  picks: {pick_kinds}")
     print(f"  boss wins : normal={state['normalWinCount']} elite={state['eliteWinCount']} "
           f"boss={state['bossWinCount']}  finalBossKey={state.get('finalBossKey')}")
 

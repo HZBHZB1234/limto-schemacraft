@@ -146,13 +146,34 @@ public class MechanicsTests : IDisposable
     [SkippableFact]
     public async Task EliteRewardOpensAfterThePackAndCarriesTheSheetsOptions()
     {
-        var state = await StartRunAsync();
+        // Keep the map so the walk can deliberately step into an elite room: they are optional
+        // side rooms, so a beeline for the boss never visits one.
+        var started = As<WireStartResult>(await _engine.StartAsync(new ReqStart
+        {
+            runningId = 1, isAutoSelect = true, startPersonalityIds = new List<int>(),
+        }));
+        var state = started.run!.state!;
+        var eliteRooms = started.run.map!.rooms
+            .Where(r => r.type == LimtoRoomType.Elite)
+            .Select(r => r.id)
+            .ToHashSet();
         var sawEliteReward = false;
 
         for (var step = 0; step < 4000 &&
              state.status is LimtoRunStatus.Explore or LimtoRunStatus.MoveSelect
                  or LimtoRunStatus.InBattle or LimtoRunStatus.Choice; step++)
         {
+            if (state.status == LimtoRunStatus.MoveSelect
+                && state.lastRoll!.reachableRoomIds.FirstOrDefault(eliteRooms.Contains) is var eliteRoom
+                && eliteRooms.Contains(eliteRoom))
+            {
+                state = NextState(await _engine.MoveAsync(new ReqMove
+                {
+                    runningId = 1, seq = state.seq, roomId = eliteRoom,
+                }));
+                continue;
+            }
+
             if (state.pending is { kind: LimtoChoiceKind.EliteReward } elite)
             {
                 var options = elite.rewardOptions!;
@@ -315,6 +336,207 @@ public class MechanicsTests : IDisposable
         Assert.Fail("no pack-carrying event option appeared in 24 runs");
     }
 
+    [SkippableFact]
+    public void TheEffectToPickKindMappingCoversTheWholeSheetVocabulary()
+    {
+        // Every effect that appears in the client's event table, mapped to the kind the wire
+        // shows for it (null = the option resolves without a target pick).
+        var expected = new Dictionary<string, string?>
+        {
+            ["SwapCostUpPick"] = EventPickKinds.Swap,
+            ["SyncUpPick"] = EventPickKinds.Personality,
+            ["SwapPick"] = EventPickKinds.Swap,
+            ["RecruitPick"] = EventPickKinds.Personality,
+            ["SwapAffiliationPick"] = EventPickKinds.Sinner,
+            ["SwapAffiliationRandom"] = null,
+            ["SwapAllRandomCostUp"] = null,
+            ["SwapOnePick"] = EventPickKinds.Swap,
+            ["EgoPick"] = EventPickKinds.Ego,
+            ["EgoKeywordPick"] = EventPickKinds.Keyword,
+            ["RerollToGeneric"] = null,
+            ["SyncUpRandom"] = null,
+            ["PackRandom"] = null,
+            ["PackKeyword"] = EventPickKinds.Keyword,
+            ["PackGradeOpen"] = null,
+            ["FinalBoss"] = null,
+            ["BossStageUnlock"] = null,
+            ["BossDecline"] = null,
+        };
+
+        // The table's own vocabulary must be entirely covered: no effect may fall through to
+        // an accidental default.
+        var sheet = TestData.RequireBundle().Main!.eventList
+            .SelectMany(e => e.optionList)
+            .Select(o => o.effect)
+            .Where(e => !string.IsNullOrEmpty(e))
+            .Distinct()
+            .ToList();
+        Assert.NotEmpty(sheet);
+        foreach (var effect in sheet)
+        {
+            Assert.True(expected.ContainsKey(effect), "unmapped effect in the sheet: " + effect);
+            Assert.Equal(expected[effect], EventPickKinds.KindFor(effect));
+        }
+    }
+
+    // ── tier 1/2: roster cap, event picks, block reasons, pack pools ──────────
+
+    [SkippableFact]
+    public async Task TheRosterNeverGrowsPastTheSegmentsCap()
+    {
+        var bundle = TestData.RequireBundle();
+        var caps = bundle.Dials.Scenario.RosterCapBySegment;
+        Assert.NotEmpty(caps);
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var state = await StartRunAsync();
+            for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                     or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle
+                     or LimtoRunStatus.Choice; step++)
+            {
+                var filled = state.sinners.Count(s => s.personalityId != 0);
+                var cap = caps[Math.Clamp(state.section - 1, 0, caps.Count - 1)];
+                Assert.True(filled <= cap,
+                    $"section {state.section} holds {filled} sinners but the cap is {cap}");
+                state = NextState(await AdvanceAsync(state));
+            }
+            await RetireRunAsync(state);
+        }
+    }
+
+    [SkippableFact]
+    public async Task EventPicksUseTheWireVocabularyAndActuallyApply()
+    {
+        var seen = new HashSet<string>();
+        var optionCursor = 0;
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var state = await StartRunAsync();
+            for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                     or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle
+                     or LimtoRunStatus.Choice; step++)
+            {
+                // Stage 1: alternate between the two real options so both halves of every row
+                // are exercised (option 0 of the affiliation row is the no-pick variant).
+                if (state.pending is { kind: LimtoChoiceKind.Event, eventPick: null } stageOne)
+                {
+                    var opts = stageOne.eventOptions ?? new List<WireEventOptionView>();
+                    var want = optionCursor++ % 2;
+                    if (want >= opts.Count || opts[want].blockReason is not null) want = 0;
+                    state = NextState(await _engine.SelectChoiceAsync(new ReqSelectChoice
+                    {
+                        runningId = 1, seq = state.seq, kind = LimtoChoiceKind.Event,
+                        selectedIndexes = new List<int> { want },
+                    }));
+                    continue;
+                }
+
+                if (state.pending is { kind: LimtoChoiceKind.Event, eventPick: { } pick })
+                {
+                    seen.Add(pick.kind ?? "?");
+
+                    if (pick.kind == "SINNER")
+                    {
+                        // The corpus sends sinner ids here (11, 4, 1, 10 ...), never personality ids.
+                        Assert.NotEmpty(pick.ids!);
+                        Assert.All(pick.ids!, id => Assert.InRange(id, 1, 12));
+                        Assert.All(pick.ids!, id => Assert.Contains(state.sinners,
+                            s => s.sinnerId == id));
+                    }
+
+                    if (pick.kind == "PERSONALITY" && pick.keyword is not null)
+                    {
+                        // A recruitment offer: candidates share the keyword and are new.
+                        Assert.NotEmpty(pick.ids!);
+                        Assert.All(pick.ids!, id => Assert.DoesNotContain(state.sinners,
+                            s => s.personalityId == id));
+                        Assert.All(pick.ids!, id => Assert.Contains(
+                            TestData.RequireBundle().Personality(id)?.keywords ?? new List<string>(),
+                            k => string.Equals(k, pick.keyword, StringComparison.OrdinalIgnoreCase)));
+
+                        var caps = TestData.RequireBundle().Dials.Scenario.RosterCapBySegment;
+                        var cap = caps[Math.Clamp(state.section - 1, 0, caps.Count - 1)];
+                        var before = state.sinners.Count(s => s.personalityId != 0);
+                        var after = NextState(await _engine.SelectChoiceAsync(new ReqSelectChoice
+                        {
+                            runningId = 1, seq = state.seq, kind = LimtoChoiceKind.Event,
+                            selectedIndexes = new List<int> { 0 },
+                        }));
+                        var now = after.sinners.Count(s => s.personalityId != 0);
+                        // At the segment cap the option is blocked (BlockReason LOCKED) and the
+                        // pick must not sneak anyone past it.
+                        if (before < cap)
+                            Assert.True(now == before + 1,
+                                $"recruiting joined nobody: {before} -> {now} (cap {cap})");
+                        else
+                            Assert.Equal(before, now);
+                        state = after;
+                        continue;
+                    }
+
+                    if (pick.kind == "EGO")
+                    {
+                        var before = state.sinners.Sum(s => s.egos?.Count ?? 0);
+                        var after = NextState(await _engine.SelectChoiceAsync(new ReqSelectChoice
+                        {
+                            runningId = 1, seq = state.seq, kind = LimtoChoiceKind.Event,
+                            selectedIndexes = new List<int> { 0 },
+                        }));
+                        var now = after.sinners.Sum(s => s.egos?.Count ?? 0);
+                        Assert.True(now >= before + 1, $"the EGO pick equipped nothing: {before} -> {now}");
+                        state = after;
+                        continue;
+                    }
+                }
+
+                state = NextState(await AdvanceAsync(state));
+            }
+            await RetireRunAsync(state);
+            if (seen.Contains("SINNER") && seen.Contains("EGO") && seen.Contains("SWAP")) break;
+        }
+
+        // SINNER picks only come from the affiliation rows (sections 3-4), so a short scan can
+        // legitimately miss them; when one does show up its ids are checked above.
+        Assert.True(seen.Count >= 2, "only saw event picks of kinds: " + string.Join(",", seen));
+    }
+
+    [SkippableFact]
+    public async Task APackCardsComeFromThatPacksOwnPool()
+    {
+        var bundle = TestData.RequireBundle();
+        var checkedPacks = 0;
+
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var state = await StartRunAsync();
+            for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                     or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle
+                     or LimtoRunStatus.Choice; step++)
+            {
+                if (state.pending is { kind: LimtoChoiceKind.Pack, cards: { Count: > 0 } } pack)
+                {
+                    var def = bundle.PackDefinition(pack.packLabel!.packId);
+                    if (def is { personalityIds.Count: > 0 })
+                    {
+                        var pool = def.personalityIds.ToHashSet();
+                        foreach (var card in pack.cards)
+                        {
+                            if (card.cardType != LimtoCardType.Personality) continue;
+                            Assert.Contains(card.id, pool);
+                        }
+                        checkedPacks++;
+                    }
+                }
+                state = NextState(await AdvanceAsync(state));
+            }
+            await RetireRunAsync(state);
+            if (checkedPacks > 20) break;
+        }
+
+        Assert.True(checkedPacks > 0, "no pack with its own pool was opened");
+    }
+
     // ── boss progression (D-16) ───────────────────────────────────────────────
 
     [SkippableFact]
@@ -366,10 +588,42 @@ public class MechanicsTests : IDisposable
                 sawBossEvent = true;
                 break;
             }
+            // Walk over the stage room specifically: a shallow walk can end the run without
+            // stepping into it, which says nothing about the placement we are testing.
+            if (state.status == LimtoRunStatus.MoveSelect
+                && state.lastRoll!.reachableRoomIds.Contains(stageRoom!.id))
+            {
+                state = NextState(await _engine.MoveAsync(new ReqMove
+                {
+                    runningId = 1, seq = state.seq, roomId = stageRoom.id,
+                }));
+                continue;
+            }
+
             state = NextState(await AdvanceAsync(state, shallow: true));
         }
 
-        Assert.True(sawBossEvent, "the stage-1 boss event room never appeared in section 3");
+        Assert.True(sawBossEvent, "the stage-1 boss event room was placed but never entered");
+    }
+
+
+    /// <summary>Ends whatever run is open (give up if still live) and acquires it, so the
+    /// one-run-at-a-time rule lets the next attempt start.</summary>
+    private async Task RetireRunAsync(WireRunStateView state)
+    {
+        if (state.status is not (LimtoRunStatus.EndClear or LimtoRunStatus.EndFail
+            or LimtoRunStatus.EndGiveUp))
+        {
+            var reply = await _engine.GiveUpAsync(new ReqGiveUp { runningId = 1, seq = state.seq });
+            if (reply.Ok) state = NextState(reply);
+        }
+
+        var info = As<WireGetInfoResult>(await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
+        if (info.run is null) return;
+        await _engine.AcquireRewardAsync(new ReqAcquireReward
+        {
+            runningId = 1, seq = info.run.state!.seq,
+        });
     }
 
     // ── driver ────────────────────────────────────────────────────────────────

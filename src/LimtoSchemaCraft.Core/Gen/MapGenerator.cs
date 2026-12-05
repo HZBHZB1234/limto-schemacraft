@@ -64,12 +64,15 @@ public sealed class MapGenerator
     /// evaluated at generation time (stage 1 only: stages 2/3 are placed mid-run by the
     /// unlock option, exactly as the dials' `when: UNLOCK` says).</summary>
     private IReadOnlyCollection<string> _clearedBossKeys = Array.Empty<string>();
+    private int _bossStageUnlocked;
 
     public RunMap Generate(Rng rng) => Generate(rng, Array.Empty<string>());
 
-    public RunMap Generate(Rng rng, IReadOnlyCollection<string> clearedBossKeys)
+    public RunMap Generate(Rng rng, IReadOnlyCollection<string> clearedBossKeys,
+        int bossStageUnlocked = 0)
     {
         _clearedBossKeys = clearedBossKeys;
+        _bossStageUnlocked = bossStageUnlocked;
         var attempts = 0;
         while (attempts++ < Calibration.MapAttempts * Calibration.MaxFailures)
         {
@@ -575,7 +578,13 @@ public sealed class MapGenerator
         foreach (var rule in rules)
         {
             if (!string.Equals(rule.type, "BOSS_EVENT", StringComparison.Ordinal)) continue;
-            if (rule.when is not null) continue; // UNLOCK stages are placed mid-run
+
+            // `when: UNLOCK` stages are normally placed mid-run by the unlock option. A stage
+            // the *account* already unlocked is placed up front instead, otherwise stage 2/3
+            // rooms could only ever appear in the run where the option was taken.
+            if (rule.when is not null && !(rule.stage is > 0 && rule.stage <= _bossStageUnlocked))
+                continue;
+
             var required = rule.conditions?
                 .Where(c => string.Equals(c.type, "BOSS_CLEARED", StringComparison.Ordinal))
                 .SelectMany(c => c.keys ?? new List<string>())
@@ -588,11 +597,19 @@ public sealed class MapGenerator
             var rest = map.rooms.FirstOrDefault(r => r.section == section
                                                      && r.type == LimtoRoomType.Rest);
             var dist = rest is null ? null : map.Distances(rest.id);
-            var target = map.rooms
-                .Where(r => r.section == section && r.type == LimtoRoomType.Normal)
+            var inSection = map.rooms.Where(r => r.section == section).ToList();
+            List<RunRoom> Pool(Func<RunRoom, bool> keep) => inSection
+                .Where(keep)
                 .OrderBy(r => dist is not null && dist.TryGetValue(r.id, out var d) ? d : int.MaxValue)
                 .ThenBy(r => r.id)
-                .FirstOrDefault();
+                .ToList();
+
+            // `placement.types: [NORMAL]` first; the section can legitimately have no NORMAL room
+            // left (the rule pass may have filled it with ELITE/TEMPTATION), in which case the
+            // closest convertible room is used so a gated stage room always exists.
+            var target = Pool(r => r.type == LimtoRoomType.Normal).FirstOrDefault()
+                        ?? Pool(r => r.type is LimtoRoomType.Elite or LimtoRoomType.Temptation
+                                     or LimtoRoomType.Event).FirstOrDefault();
             if (target is null) continue;
 
             target.type = LimtoRoomType.Event;

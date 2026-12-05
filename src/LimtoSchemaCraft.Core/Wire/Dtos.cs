@@ -485,6 +485,16 @@ public static class LimtoChoiceKind
     public const string Event = "EVENT";
 }
 
+/// <summary>
+/// `state.pending.eventOptions[].blockReason`: why an option cannot be taken. Both values are
+/// observed on the wire (LOCKED 107x, NOT_ENOUGH_REROLL 25x).
+/// </summary>
+public static class BlockReason
+{
+    public const string Locked = "LOCKED";
+    public const string NotEnoughReroll = "NOT_ENOUGH_REROLL";
+}
+
 public static class LimtoCardType
 {
     public const string Personality = "PERSONALITY";

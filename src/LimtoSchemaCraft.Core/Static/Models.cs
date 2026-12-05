@@ -276,6 +276,15 @@ public sealed class PackDefinitionRow
     public string? desc;
     public string labelCode = "";
     public List<PackGradeRow> gradeList = new();
+
+    /// <summary>
+    /// The pack's own card pool. This is what `PACK_COST_WEIGHTED` draws from: pack 101 is the
+    /// Combustion pack and lists exactly its 29 personalities / 23 EGOs. Drawing from the whole
+    /// catalog instead (what the first implementation did) still matched the label but changed
+    /// what a pack actually contains.
+    /// </summary>
+    public List<int> personalityIds = new();
+    public List<int> egoIds = new();
 }
 
 public sealed class CatalogRow
