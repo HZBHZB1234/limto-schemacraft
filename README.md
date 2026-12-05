@@ -35,7 +35,8 @@ data/calibration.json         语料聚合基线（数据，不是代码常量�
 ## 构建
 
 ```powershell
-dotnet build -c Release
+powershell -File tools\build.ps1            # Core + Plugin + 全部测试 + 打包
+powershell -File tools\build.ps1 -SkipTest
 ```
 
 插件工程需要 OpenLethe 的 `IPlugin` 契约程序集。默认路径：
