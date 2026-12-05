@@ -1,0 +1,22 @@
+# build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# build artifacts / deployment output
+artifacts/
+dist/
+
+# local scratch
+_analysis/
+*.log
+scratch/
+
+# python
+__pycache__/
+*.pyc
+
+# corpus access is by absolute path, never vendored:
+# captures, decompiled sources and game static data must NOT be committed here.
