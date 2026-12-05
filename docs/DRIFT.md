@@ -4,113 +4,124 @@
 **我们知道但没做**、
 **我们做了近似** 的每一处。规则：宁可写下来，不许静默放宽。
 
-格式：`编号 · 现象 · 影响 · 后续`。
+格式：`编号 · 现象 · 影响 · 后续`。状态：**已闭环** / **近似** / **未做**。
 
 ---
 
-## D-1 · 掷骰分布与静态表不符（已知，未解决）
+## D-1 · 掷骰分布 —— 已闭环，且从来不是缺陷
 
-`dice.faces = [1,1,2,2,2,3,3,3]` 字面均匀索引 ⇒ P(1)=37.5% / P(2)=37.5% / P(3)=25%。
-抓包 **9472** 次 `lastRoll.value` 实测：**25.22% / 37.82% / 36.96%**（95% CI ≈ ±0.9pp）。
+静态表 `dice.faces = [1,1,2,2,2,3,3,3]` 是 **两个 1、三个 2、三个 3**，即
+**25 / 37.5 / 37.5 %**。抓包 **9472** 次实测 **25.22 / 37.82 / 37.97 %**，
+χ² = **1.12**（2 自由度，p≈0.57）——表与线上**完全一致**。
 
-**当前实现**：按静态表字面实现（`LimtoEngine.DrawDiceValue`）。
-**影响**：玩家掷出 1 的概率比官方低约 12pp，掷出 3 高约 12pp。跑得更远一点。
-**后续**：P0 分层分析（按 section / 剩余可达步数 / 是否带 `rollPenalty`）定位机制后再改；
-在那之前不改，避免拿猜测覆盖官方参数。数值存于 `data/calibration.json`。
+早先的条目声称"字面 37.5/37.5/25 与实测 25.2/37.9/37.0 矛盾"，那是把数组
+数成三个 1 造成的**误记**。既然不存在的偏差，就不该用"镜像权重"去修正它——
+那反而会引入 P(1)=37.5% 的真偏差。
+
+**当前实现**：`Gen/DiceLaw.cs` 按表字面做均匀索引；`CalibrationGateTests.DiceDistributionMatchesTheCorpus`
+以 1.5pp 门禁钉死（语料 n=9472 的抽样噪声约 0.45pp）。
+**独立性**：相邻二/三元组符合边际乘积，且边际在 section / 已访房间数 / 掷骰序号 /
+额外投掷 / 刷新次数 / 困境 / 封包顺序上全部平坦 —— 是 IID，无隐藏状态。
 
 ---
 
-## D-2 · 地图几何是自洽近似，不是官方算法
+## D-2 · 地图几何是自洽近似，不是官方算法（近似）
 
-官方生成器不在客户端二进制里（`LAYOUT_SECTION_BANDS` 等具名步骤在整份反编译里零引用）。
-`sectionAreas` 给出的 5 个矩形 + concept 是**输出**，不是算法。
+官方生成器不在客户端二进制里（`LAYOUT_SECTION_BANDS` 等具名步骤在整份反编译里零引用），
+但**参数**全在 `schema-craft-dials.json` 的 `LimtoMapDials` 里，见 D-16。
 
-**当前实现**：按 791 张图统计出的约束生成（5 段、边相邻、`minOverlap≥2`、矩形不重叠、
+`sectionAreas` 给出的 5 个矩形 + concept 是**输出**，不是算法。**当前实现**：
+按 791 张图统计出的约束生成（5 段、边相邻、`minOverlap≥2`、矩形不重叠、
 画布 10–11 高、房间落点在自己矩形内、每段房间数按段分布）。
-**影响**：结构不变量 100% 满足、分布经门禁校验，但具体形状/位置**不可区分而非相同**。
-**后续**：`tools/limto_calibrate.py` 重跑 + `tests/CalibrationGateTests` 收紧。
+**影响**：结构不变量 100% 满足、四项分布门禁全过，但具体形状/位置**不可区分而非相同**。
 
 ---
 
-## D-3 · 精英房不发 `ELITE_REWARD`
+## D-3 · 精英奖励链 —— 已闭环
 
-抓包可见 `pending.kind = ELITE_REWARD`，内容是 CHANGE/NEW_PERSONALITY + SHARD + SKIP。
+抓包 **1029** 条 `ELITE_REWARD` 证明顺序是
+`精英战斗 → PACK_OFFER → PACK → ELITE_REWARD → EXPLORE`（1028 次转移可对账），
+奖励选项恒为 `CHANGE_PERSONALITY(3 张候选) / NEW_PERSONALITY(1 张) / SHARD(3) / SKIP`，
+与 `eliteRewardOptionList` + `LimtoRewardDials.EliteSwapChoices=3` / `EliteFragmentAmount=3` 一致。
 
-**当前实现**：精英房胜利后与普通房一样只发 `PACK_OFFER`。
-**影响**：少一个奖励环节；不影响可玩性与推进。
-**后续**：在 `EndBattle` 里加一段 pending 链。
-
----
-
-## D-4 · 区段 Boss 奖励里的「选人格/换人格」选项不落地
-
-`CHANGE_PERSONALITY` / `NEW_PERSONALITY` 需要一次卡片选择，而
-`SelectLimtoChessSectionBossReward` 只带 `optionIndex/targetSinnerIds/cardIndex`，没有
-「从哪些卡里选哪张」的载荷。
-
-**当前实现**：只应用能确定的部分（REROLL_CHANCE / SYNC_UP / MP_RECOVER / UNIVERSAL_SHARD /
-FREE_ROLL / GIFT_ENHANCE / SHARD），人格类选项按已生效处理但不改 roster。
-**影响**：该类选项等于"空过"。
-**后续**：确认 `cardIndex` 语义后接。
+**当前实现**：`LimtoEngine.AcceptPack` 在精英房选完卡包后开 `ELITE_REWARD`；
+候选卡随选项下发，`cardIndex` 即可定选。
 
 ---
 
-## D-5 · 事件系统只做了最小子集
+## D-4 · 区段 Boss 奖励里的「选人格/换人格」—— 已闭环
 
-`eventList`(11) 的 `optionList[].effect` 是字符串（`SwapCostUpPick` 等），语义未逆出。
+`sectionBossRewardList` 的选项里 `GIFT_ENHANCE` 与无 `pack` 的项**不下发**：
+线上每个段 Boss 奖励恒为 **2 个选项，且都带 `pack`**（2232 个选项对象 / 1116 个状态）。
+选完之后下一次 pending **必为 PACK**（1116/1116），选完卡包才回到 EXPLORE。
 
-**当前实现**：下发 `hardship` 并记账（`choicePenalties` 落一条）；未知 effect 按"仅代价"处理。
-**影响**：事件的正向效果不生效，只生效代价。
-**后续**：逐 effect 取证（抓包里有 97 次 EVENT 选择可对账）。
-
----
-
-## D-6 · 诱惑（TEMPTATION）房只做「接受/拒绝」，未实现代价权重
-
-`temptationList.slotList[].costWeightList`（按段给 4/5/6 的 rollCost 分布）未实现，
-直接取表里的基础 `rollCost`。
-
-**影响**：诱惑的代价曲线与官方不同；不阻塞流程。
-**后续**：把 `costWeightList` 接进 `BuildTemptation`。
+**当前实现**：过滤到带 `pack` 的选项；选后按 `minGrade..maxGrade` 抽一个卡包并开 PACK。
+人格卡的具体归属由卡包的 `cards` 决定，`packSinnerId` 目前只记录不使用（见 D-7）。
 
 ---
 
-## D-7 · `EVENT` 房的 `eventPick` / 选项前置条件未实现
+## D-5 · 事件系统 —— 部分实现
 
-`blockReason`、`missingBossKeys`、`eventPick`（SINNER/PERSONALITY/EGO/KEYWORD/SWAP）均未下发。
+`eventList`(11) 的 `optionList[].effect` 语义**未完全逆出**。
 
-**影响**：客户端不会出现二级挑选界面，事件退化为单选代价。
-**后续**：按 `LimtoChessEventPickKind` 五类逐一接。
+**已做**：两阶段流程。第一阶段下发该行选项 + 一个尾随空选项（跳过）；
+选项的 `hardshipTier` 按 `hardshipTable` 转成 `{axis, percent}` 落进 `hardships`；
+需要目标的 effect（`*Pick` / `*Keyword`）会开第二阶段 `eventPick`，
+五类 `SINNER / SWAP / KEYWORD / EGO / PERSONALITY` 与抓包分布对应。
+跳过选项按 `skipPenaltyList` 加权抽一条（理智/泛用残片生效；体力·攻击等级·拼点威力
+是战斗侧属性，本服务端不追踪）。
+**未做**：`PackRandom / PackKeyword / PackGradeOpen` 应开出 PACK（线上 `EVENT→PACK` 110 次），
+目前只生效代价不开包；`SwapAffiliation*` 的阵营语义、`costDeltaList` 的费用漂移未实现。
+`LimtoChoicePenaltyDials.PenaltyEnabled = false`，所以完全不写 choicePenalties（与线上一致）。
 
 ---
 
-## D-8 · 战力（BuildPower）与协同（SchemaCraft）没有服务端实现
+## D-6 · 诱惑（TEMPTATION）代价 — 已闭环
+
+`temptationList.slotList[].costWeightList` 在线上**没有被使用**：253 次实测中
+`EMPTY_SINNER/JOINED_SINNER/ANY_SINNER` 的 `rollCost` 恒为表里的基础值 **2/1/0**，
+段 3/4/5/6 全部相同。所以"按段权重抽代价"是错的实现，已改为直接用 `rollCost`。
+
+**影响**：无偏差。权重表的真实用途（可能是槽位构成的权重）仍未定，但代价本身确定。
+
+---
+
+## D-7 · `EVENT` 的 `eventPick` 目标筛选与 `blockReason` —— 部分实现
+
+`eventPick` 的候选列表目前是**本地生成**（从 roster / catalog 抽），不是官方那套
+筛选（等级、费用、阵营、`missingBossKeys`、`blockReason`）。
+
+**影响**：客户端会出现二级挑选界面，但候选池与官方不同；`blockReason` 恒不下发，
+所以不会被判为不可选。属可见但不阻塞的近似。
+
+---
+
+## D-8 · 战力（BuildPower）与协同（SchemaCraft）没有服务端实现（不需要）
 
 反编译证实二者是**纯客户端**计算（`LimtoBuildPower` / `LimtoSynergyCatalog` 只被 UI 调用，
 不进任何请求）。`schema-craft-synergy` 表已装载但未使用。
 
-**影响**：无 —— 客户端自己算。表装载留着是为了将来做战报字段。
-**后续**：不需要，除非要实现 `completionSingleKeyword`。
+**影响**：无 —— 客户端自己算。
 
 ---
 
 ## D-9 · 战报 `completionSingleKeyword` / `completionSingleKeywordCount` 恒空
 
-需要"牌库单一关键词"统计，依赖 D-8 的协同表。
+需要"牌库单一关键词"统计（`LimtoRewardDials.SingleKeywordRecordCount=6` 与
+`KeywordPoolTieOrder` 已读取）。依赖 D-8 的协同表。
 
 **影响**：战报这两列为空/0，不影响领奖。
-**后续**：接 `SynergyRow` 后补。
 
 ---
 
-## D-10 · 通关奖励只来自 `sectionClearRewardList`（表里只有 section 5）
+## D-10 · 通关奖励 —— 已闭环
 
-抓包显示各段通关都能拿到 `rewardList:[{type:"ITEM",id:20051,...}]` 这类结果，但静态表只有
-section 5 的 `sectionClearRewardList`。
+479 次 `AcquireLimtoChessReward` 显示：`rewardList` 是**单条 `ITEM 20051`**，
+其 `num` **等于 `passExp.acquiredExp`**（跨段逐一核对），为 0 时整个条目省略。
+`sectionClearRewardList`（`USERBANNER_RECORD` id 15，只在 section 5）在语料里从未出现，
+但表里明确存在；本项目**只在最终通关**时附加它（首次通关语义），并在 D-12 记录该判断。
 
-**当前实现**：只发 `sectionClearRewardList` 里 `section <= reachedSection` 的奖励。
-**影响**：早期段通关没有掉落。这是**刻意**选择：不伪造游戏内 item id 比"看起来有掉落"重要。
-**后续**：从抓包反推各段真实 drop 表后补。
+**当前实现**：`RewardsFor` 按上述规则生成；不再伪造任何 item id。
 
 ---
 
@@ -121,12 +132,14 @@ section 5 的 `sectionClearRewardList`。
 
 ---
 
-## D-12 · `passExp` 是线性近似
+## D-12 · `passExp` 已解出，少量残差未建模（近似）
 
-官方按战斗/进度计算（抓包示例：reachedSection 2 ⇒ battleExp 24 / bonusExp 10）。
-**当前实现**：`battleExp = 3·normal + 5·elite + 8·boss`，`bonusExp = 5·section`，周上限 1000。
-**影响**：通行证经验数值不准（本服务器不接通行证，实际无副作用）。
-**后续**：需要时按抓包回归。
+从 470 次领奖回归出：
+`battleExp = 2·normal + 5·elite + 10·boss`，`bonusExp = ceil(battleExp·2/5)`，
+`acquiredExp = battle + bonus`（周上限 1000）。各段的主流 (battle, bonus) 对**逐一精确命中**。
+约 8% 样本的 battle 比公式高 1–3（例：`2/1/1` 时公式 19、线上 20），推测与
+**重试过的战斗也计入**有关，未逆出；另有 78 条样本 `acquired ≠ battle+bonus`（通行证周限/锁定），
+本服务端不接通行证，按公式满额计。
 
 ---
 
@@ -134,26 +147,50 @@ section 5 的 `sectionClearRewardList`。
 
 反编译基线 **1.120.0**，抓包现役 **1.120.1**（语料里 330 : 86）。字段集已双向核对，
 未发现差异；若游戏再更新需重跑取证（`auto_offset_pipeline` 覆盖 dump 环节）。
-**后续**：更新后跑 `tools/limto_calibrate.py` 看差异。
+**后续**：更新后跑 `tools/limto_calibrate.py` + `tools/limto_wireschema.py` 看差异。
 
 ---
 
-## D-14 · 概念（concept）与房间数/房间类型的关系未建模
+## D-14 · 概念（concept）与房间数的相关性问题不再用启发式（近似）
 
-语料里 `TREE`/`CHAIN` 从不出现 7 房，说明 concept 与房间数**有相关性**；但我们只用按段边际分布
-（n=791/段）生成房间数，再独立抽 concept。
-第一版加了「concept 最小房间数下限」，结果与按段分布**重复计数**、把 7 房质量推到 8 房
-（s2 7房 33.9%→22.2%），已在 §7.7 移除。
-**影响**：concept 组合下的房间数分布与官方不同；边际分布经门禁校验一致。
-**后续**：拿到 concept 条件分布（需更大样本，按 concept 分桶后 per-bucket n 仍够）再改成
-concept→房间数的联合抽样。
+`SectionRules` 里 `ROOM_COUNT_MIN` 已经给出概念/规则与房间数的**条件关系**（例如
+"第二个精英仅当房间数 ≥7"），所以第一版那个"concept 最小房间数下限"的重复计数已彻底移除；
+房间数仍按段边际分布抽样，concept 独立抽。
+
+**影响**：concept 组合下的房间数联合分布与官方不同；边际分布经门禁一致。
 
 ---
 
-## D-15 · 叶子（degree-1）比例靠"不吃叶子"规则达成
+## D-15 · 叶子（degree-1）比例靠"不吃叶子"规则达成（近似）
 
 官方 16.2% 的 degree-1 来自我们不知道的结构；我们的哈密顿路径天然只给每段 2 个叶子，
-一条被跨段连接吃掉。
-**当前实现**：环边禁止落在任一端 degree<2 的配对，并把各 concept 环边数上调。
-**影响**：分布一致，但**叶子出现的位置**与官方无关（官方可能在段中部有死胡同）。
-**后续**：若实现 concept 语义（STUBS 真做死胡同），可替换该启发式。
+一条被跨段连接吃掉。**当前实现**：环边禁止落在任一端 degree<2 的配对，并把各 concept
+环边数上调。**影响**：分布一致（6pp 门禁通过），但叶子出现的位置与官方无关。
+
+---
+
+## D-16 · 区段 Boss 事件 / 多阶段 Boss 未接入（未做）
+
+`SectionRules` 的 `BOSS_EVENT`（stage 1..3）要求账号已清除前置 Boss
+（`requiredBossClears` / `requiresUnlockedStage`），并带 `placement` 规则
+（贴着 REST、`outsideBand`、`MUST_PASS`）。我们目前：
+
+* 不生成 boss-event 房；
+* `state.bossChoice` / `bossStageUnlocked` / `bossDeclined` / `finalBossKey` 恒不下发；
+* 最终 Boss 固定为 `finalBossList` 的 `isDefault` 项（JUN）；
+* 账号级 `bossClearList` 恒空。
+
+**影响**：**少了官方那套"先打 JUN 解锁下一阶段最终 Boss"的进度线**，一局永远是同一条
+最终 Boss 路线。这是当前最大的功能缺口，但需要账号级进度存储（`RunRecord.bossClearList`）
+与 placement 规则一起做，不是单点改动。
+
+---
+
+## D-17 · 未使用的表项（记录，不是缺陷）
+
+以下 dial 值已装载但逻辑未用到，列出以免"看起来实现了"：
+`RosterCapBySegment`、`LevelPer*Win` / `StartLevel`（等级只影响战斗，客户端算）、
+`MaxGifts` / `GiftChoices`（`EgoGiftsEnabled=false`，礼物系统关闭）、
+`PackDials.ValueByGrade` / `CostAppearanceMultiplier` / `CardSyncCurve`（`PACK_COST_WEIGHTED`
+的权重细节：卡包**内**每张卡的抽取分布仍按 catalog 均匀抽）、
+`LimtoEventDials.BossChoicePolicy` / `HardshipModel`（后者已按 TwoAxis 实现）。

@@ -71,9 +71,15 @@ public sealed class RunMap
         }
     }
 
-    /// <summary>Breadth-first reachability, used by the dice roll to build
-    /// `lastRoll.reachableRoomIds` and by move validation.</summary>
-    public Dictionary<int, int> Distances(int from)
+    /// <summary>
+    /// Breadth-first reachability, used by the dice roll to build
+    /// `lastRoll.reachableRoomIds` and by move validation.
+    ///
+    /// <paramref name="canTraverse"/> lets the caller make a room a barrier: a section boss is
+    /// a gate, so a roll may not be spent jumping *past* it into the next section. Without
+    /// this a lucky 3 from a section's REST could skip its boss entirely.
+    /// </summary>
+    public Dictionary<int, int> Distances(int from, Func<int, bool>? canTraverse = null)
     {
         var dist = new Dictionary<int, int> { [from] = 0 };
         var queue = new Queue<int>();
@@ -82,6 +88,7 @@ public sealed class RunMap
         {
             var cur = queue.Dequeue();
             var d = dist[cur];
+            if (cur != from && canTraverse is not null && !canTraverse(cur)) continue;
             foreach (var next in Neighbours(cur))
             {
                 if (dist.ContainsKey(next)) continue;

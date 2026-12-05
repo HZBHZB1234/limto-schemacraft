@@ -143,6 +143,11 @@ public sealed class EventRow
     public int number;
     public int minSection;
     public int maxSection;
+
+    /// <summary>Boss-event rows (`kind == "boss"`): which stage they gate.</summary>
+    public int? bossStage;
+    public List<string>? requiredBossClears;
+    public int? requiresUnlockedStage;
     public List<EventOptionRow> optionList = new();
 }
 
@@ -154,6 +159,19 @@ public sealed class EventOptionRow
     public int? count;
     public int? candidates;
     public int? hardshipTier;
+
+    /// <summary>Boss-event option payloads.</summary>
+    public string? finalBossKey;
+    public string? segmentBossKey;
+    public int? segmentBossSegment;
+    public string? segmentSetPoolKey;
+    public int? segmentSetPoolSegment;
+    public int? unlockStage;
+    public List<string>? requiredBossClears;
+    public int? grade;
+    public int? sync;
+    public int? amount;
+    public int? ratio;
 }
 
 public sealed class TemptationRow

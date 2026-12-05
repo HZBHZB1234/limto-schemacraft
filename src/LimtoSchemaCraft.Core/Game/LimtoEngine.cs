@@ -146,7 +146,11 @@ public sealed class LimtoEngine
 
         var seed = Random.Shared.Next(1, int.MaxValue);
         var rng = new Rng(seed);
-        var map = _maps.Generate(rng);
+        var clearedKeys = snap.record.bossClearList
+            .Where(b => b.state == "CLEAR")
+            .Select(b => b.bossKey)
+            .ToHashSet(StringComparer.Ordinal);
+        var map = _maps.Generate(rng, clearedKeys);
         if (map is null || map.rooms.Count == 0) return Reply.Fail(LimtoError.MapFailed, "map generation failed");
 
         var run = new RunState
@@ -166,6 +170,11 @@ public sealed class LimtoEngine
             startDate = Iso(_clock()),
             map = map,
         };
+        // `bossClearsAtStart` is the account's boss progress at the moment the run starts;
+        // the wire reports it as {bossKey, state: CLEAR|ENCOUNTER, count}.
+        run.bossClearsAtStart = snap.record.bossClearList
+            .Select(b => new WireBossClear { bossKey = b.bossKey, state = b.state, count = b.count })
+            .ToList();
         run.visitedRoomIds.Add(map.startRoomId);
         // No Reveal at start: the real StartLimtoChess response carries `vision: {rooms: []}`
         // (172/172 samples) — the client draws the map from `run.map` and gets the first
@@ -250,6 +259,8 @@ public sealed class LimtoEngine
                 case LimtoRoomType.Elite:
                 case LimtoRoomType.SectionBoss:
                 case LimtoRoomType.FinalBoss:
+                    if (room.type == LimtoRoomType.FinalBoss)
+                        MarkBossEncounter(run, room.bossKey ?? _tables.DefaultFinalBoss()?.key);
                     run.status = LimtoRunStatus.InBattle;
                     run.currentBattle = new WireCurrentBattle
                     {
@@ -344,6 +355,7 @@ public sealed class LimtoEngine
                     break;
                 case LimtoRoomType.FinalBoss:
                     run.bossWinCount++;
+                    MarkBossClear(run, room?.bossKey ?? run.finalBossKey ?? _tables.DefaultFinalBoss()?.key);
                     run.status = LimtoRunStatus.EndClear;
                     run.currentBattle = null;
                     run.seq++;
@@ -741,6 +753,20 @@ public sealed class LimtoEngine
             ? SectionCount
             : Math.Clamp(run.section, 1, SectionCount);
 
+        foreach (var clear in run.bossClearsAtStart)
+        {
+            var existing = snap.record.bossClearList.FirstOrDefault(b => b.bossKey == clear.bossKey);
+            if (existing is null) snap.record.bossClearList.Add(new WireBossClear
+            {
+                bossKey = clear.bossKey, state = clear.state, count = clear.count,
+            });
+            else
+            {
+                existing.state = clear.state;
+                existing.count = Math.Max(existing.count, clear.count);
+            }
+        }
+
         snap.record.playCount++;
         if (run.status == LimtoRunStatus.EndClear) snap.record.clearCount++;
         snap.record.bestSection = Math.Max(snap.record.bestSection, reached);
@@ -944,7 +970,10 @@ public sealed class LimtoEngine
     private static List<int> Reachable(RunState run, int value)
     {
         if (run.map is null) return new List<int>();
-        var dist = run.map.Distances(run.currentRoomId);
+        // A section boss gates progress: expand through it only once it has been cleared, so a
+        // roll can never leap from one section into the next without fighting it.
+        var dist = run.map.Distances(run.currentRoomId,
+            id => !run.map.IsBoss(id) || run.visitedRoomIds.Contains(id));
         var candidates = dist
             .Where(kv => kv.Key != run.currentRoomId)
             .Where(kv => !run.visitedRoomIds.Contains(kv.Key) || run.map.IsBoss(kv.Key))
@@ -1109,12 +1138,23 @@ public sealed class LimtoEngine
     private WirePendingChoice BuildEvent(RunState run, RunRoom room)
     {
         var section = room.section;
-        var pool = (_tables.Main?.eventList ?? new List<EventRow>())
-            .Where(e => e.minSection <= section && section <= e.maxSection)
-            .Where(e => !_tables.Dials.Events.SkipSameBoss
-                        || !string.Equals(e.kind, "boss", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var row = pool.Count > 0 ? run.Rng.Pick(pool) : null;
+        EventRow? row;
+        if (room.eventStage is > 0 and var stage)
+        {
+            // A boss-event room carries the stage it gates; the row is not a random draw.
+            row = (_tables.Main?.eventList ?? new List<EventRow>())
+                .FirstOrDefault(e => string.Equals(e.kind, "boss", StringComparison.OrdinalIgnoreCase)
+                                     && e.bossStage == stage);
+            if (row is not null && row.id != 0) run.bossChoice = new WireBossChoice { eventId = row.id };
+        }
+        else
+        {
+            var pool = (_tables.Main?.eventList ?? new List<EventRow>())
+                .Where(e => e.minSection <= section && section <= e.maxSection)
+                .Where(e => !string.Equals(e.kind, "boss", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            row = pool.Count > 0 ? run.Rng.Pick(pool) : null;
+        }
 
         var options = new List<WireEventOptionView>();
         if (row is not null)
@@ -1499,6 +1539,12 @@ public sealed class LimtoEngine
             return ChoiceReply(run);
         }
 
+        if (chosen is not null && ApplyBossOption(run, chosen, pending))
+        {
+            FinishChoice(run);
+            return ChoiceReply(run);
+        }
+
         var spec = chosen is null ? null : EventPickFor(run, chosen, optionIndex);
         if (spec is not null)
         {
@@ -1511,6 +1557,152 @@ public sealed class LimtoEngine
         if (chosen is not null) ApplyEventEffect(run, chosen);
         FinishChoice(run);
         return ChoiceReply(run);
+    }
+
+    /// <summary>
+    /// Boss-event options: `FinalBoss` picks the final encounter, `BossStageUnlock` opens the
+    /// next stage, `BossDecline` refuses. Returns true when the option was a boss option (so
+    /// the caller skips the generic path).
+    ///
+    /// Placement follows `SectionRules.BOSS_EVENT`: a stage room is a NEW/REPLACED room next
+    /// to the segment's REST, so `PlaceBossEventRoom` retypes a NORMAL room at distance 1 from
+    /// that REST (falling back to the nearest NORMAL) in the stage's own section.
+    /// </summary>
+    private bool ApplyBossOption(RunState run, EventOptionRow option, WirePendingChoice pending)
+    {
+        switch (option.effect)
+        {
+            case "FinalBoss" when option.finalBossKey is { Length: > 0 } key:
+                run.finalBossKey = key;
+                run.bossChoice = new WireBossChoice { eventId = pending.eventId ?? 0 };
+                RetagFinalBoss(run, key);
+                if (option.segmentBossKey is { Length: > 0 } segmentKey)
+                    ApplySegmentBossOverride(run, segmentKey, option.segmentBossSegment ?? 0);
+                if (option.segmentSetPoolKey is { Length: > 0 } poolKey)
+                {
+                    run.sectionSetPoolKey = poolKey;
+                    run.sectionSetPoolSection = option.segmentSetPoolSegment ?? run.section;
+                }
+                return true;
+
+            case "BossStageUnlock":
+            {
+                var want = option.unlockStage ?? 0;
+                if (want > 0 && HasBossClears(run, option.requiredBossClears))
+                {
+                    run.bossStageUnlocked = want;
+                    run.bossChoice = new WireBossChoice { eventId = pending.eventId ?? 0 };
+                    PlaceBossEventRoom(run, want);
+                }
+                return true;
+            }
+
+            case "BossDecline":
+                run.bossDeclined = true;
+                run.bossChoice = new WireBossChoice { eventId = pending.eventId ?? 0 };
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Records that the run met a final boss without clearing it yet.</summary>
+    private static void MarkBossEncounter(RunState run, string? bossKey)
+    {
+        if (string.IsNullOrEmpty(bossKey)) return;
+        var row = run.bossClearsAtStart.FirstOrDefault(b => b.bossKey == bossKey);
+        if (row is null)
+            run.bossClearsAtStart.Add(new WireBossClear { bossKey = bossKey, state = "ENCOUNTER", count = 0 });
+    }
+
+    /// <summary>Records a final-boss clear; the account record picks it up on Acquire.</summary>
+    private static void MarkBossClear(RunState run, string? bossKey)
+    {
+        if (string.IsNullOrEmpty(bossKey)) return;
+        var row = run.bossClearsAtStart.FirstOrDefault(b => b.bossKey == bossKey);
+        if (row is null)
+            run.bossClearsAtStart.Add(new WireBossClear { bossKey = bossKey, state = "CLEAR", count = 1 });
+        else
+        {
+            row.state = "CLEAR";
+            row.count += 1;
+        }
+    }
+
+    private bool HasBossClears(RunState run, List<string>? keys)
+    {
+        if (keys is not { Count: > 0 }) return true;
+        foreach (var key in keys)
+        {
+            var clear = run.bossClearsAtStart.FirstOrDefault(b => b.bossKey == key);
+            if (clear is null || clear.state != "CLEAR") return false;
+        }
+        return true;
+    }
+
+    /// <summary>Points the final-boss room at the chosen encounter's enemy set.</summary>
+    private void RetagFinalBoss(RunState run, string key)
+    {
+        if (run.map is null) return;
+        var row = (_tables.Main?.finalBossList ?? new List<FinalBossRow>())
+            .FirstOrDefault(b => string.Equals(b.key, key, StringComparison.Ordinal));
+        var room = run.map.rooms.FirstOrDefault(r => r.type == LimtoRoomType.FinalBoss);
+        if (room is null) return;
+        room.bossKey = key;
+        if (row is not null) room.enemySetId = row.enemySetId;
+    }
+
+    /// <summary>`sectionBossOverrides`: a final-boss key can also be installed as a *segment*
+    /// boss (`segmentBossKey`/`segmentBossSegment`), which the wire reports as
+    /// `{bossKey, section}` and shows as that section's boss enemy set.</summary>
+    private void ApplySegmentBossOverride(RunState run, string key, int section)
+    {
+        if (run.map is null || section <= 0) return;
+        var row = (_tables.Main?.finalBossList ?? new List<FinalBossRow>())
+            .FirstOrDefault(b => string.Equals(b.key, key, StringComparison.Ordinal));
+        if (row is null) return;
+
+        run.sectionBossOverrides.RemoveAll(o => o.section == section);
+        run.sectionBossOverrides.Add(new WireSectionBossOverride { bossKey = key, section = section });
+
+        var room = run.map.rooms.FirstOrDefault(r => r.section == section
+            && (r.type == LimtoRoomType.SectionBoss || r.type == LimtoRoomType.FinalBoss));
+        if (room is null) return;
+        room.bossKey = key;
+        room.enemySetId = row.enemySetId;
+    }
+
+    /// <summary>Places a stage's boss-event room next to the segment's REST, per
+    /// `SectionRules.BOSS_EVENT.placement` (distance 1, REPLACE a NORMAL room).</summary>
+    private void PlaceBossEventRoom(RunState run, int stage)
+    {
+        if (run.map is null) return;
+        var rule = (_tables.Dials.Map.SectionRules ?? new List<SectionRule>())
+            .FirstOrDefault(r => string.Equals(r.type, "BOSS_EVENT", StringComparison.Ordinal)
+                                 && r.stage == stage);
+        var section = rule?.sections is { Count: 2 } s ? s[0] : run.section;
+
+        var rest = run.map.rooms.FirstOrDefault(r => r.section == section
+                                                     && r.type == LimtoRoomType.Rest);
+        var dist = rest is null ? null : run.map.Distances(rest.id);
+
+        var candidates = run.map.rooms
+            .Where(r => r.section == section && r.type == LimtoRoomType.Normal
+                        && room_ok(r))
+            .OrderBy(r => dist is not null && dist.TryGetValue(r.id, out var d) ? d : int.MaxValue)
+            .ThenBy(r => r.id)
+            .ToList();
+        if (candidates.Count == 0) return;
+
+        var target = candidates[0];
+        target.type = LimtoRoomType.Event;
+        target.eventStage = stage;
+        target.enemySetId = null;
+        target.packGrade = null;
+        target.packs.Clear();
+
+        static bool room_ok(RunRoom r) => true;
     }
 
     private EventRow? FindEventRow(int? eventId) =>

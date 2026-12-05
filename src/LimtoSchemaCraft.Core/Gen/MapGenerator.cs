@@ -60,15 +60,27 @@ public sealed class MapGenerator
         public int bossRoomId;
     }
 
-    public RunMap Generate(Rng rng)
+    /// <summary>Account-level boss clears, so `SectionRules.BOSS_EVENT` conditions can be
+    /// evaluated at generation time (stage 1 only: stages 2/3 are placed mid-run by the
+    /// unlock option, exactly as the dials' `when: UNLOCK` says).</summary>
+    private IReadOnlyCollection<string> _clearedBossKeys = Array.Empty<string>();
+
+    public RunMap Generate(Rng rng) => Generate(rng, Array.Empty<string>());
+
+    public RunMap Generate(Rng rng, IReadOnlyCollection<string> clearedBossKeys)
     {
+        _clearedBossKeys = clearedBossKeys;
         var attempts = 0;
         while (attempts++ < Calibration.MapAttempts * Calibration.MaxFailures)
         {
             var bands = TryLayout(rng);
             if (bands is null) continue;
             var map = FillContents(rng, bands);
-            if (map is not null) return map;
+            if (map is not null)
+            {
+                PlaceBossEvent(rng, map);
+                return map;
+            }
         }
 
         // Deterministic last resort: a straight shelf pack. Never expected to run, but a
@@ -551,6 +563,46 @@ public sealed class MapGenerator
         }
     }
 
+    /// <summary>
+    /// `BOSS_EVENT` stage 1: a room next to section 3's REST, present only once `JUN` has been
+    /// cleared by the account (`conditions: [{BOSS_CLEARED, keys:[JUN]}]`).
+    /// </summary>
+    private void PlaceBossEvent(Rng rng, RunMap map)
+    {
+        var rules = _tables.Dials.Map.SectionRules;
+        if (rules is not { Count: > 0 }) return;
+
+        foreach (var rule in rules)
+        {
+            if (!string.Equals(rule.type, "BOSS_EVENT", StringComparison.Ordinal)) continue;
+            if (rule.when is not null) continue; // UNLOCK stages are placed mid-run
+            var required = rule.conditions?
+                .Where(c => string.Equals(c.type, "BOSS_CLEARED", StringComparison.Ordinal))
+                .SelectMany(c => c.keys ?? new List<string>())
+                .ToList();
+            if (required is not { Count: > 0 }) continue;
+            if (!required.All(k => _clearedBossKeys.Contains(k))) continue;
+            if (rule.sections is not { Count: 2 } span || !rule.force.GetValueOrDefault()) continue;
+
+            var section = span[0];
+            var rest = map.rooms.FirstOrDefault(r => r.section == section
+                                                     && r.type == LimtoRoomType.Rest);
+            var dist = rest is null ? null : map.Distances(rest.id);
+            var target = map.rooms
+                .Where(r => r.section == section && r.type == LimtoRoomType.Normal)
+                .OrderBy(r => dist is not null && dist.TryGetValue(r.id, out var d) ? d : int.MaxValue)
+                .ThenBy(r => r.id)
+                .FirstOrDefault();
+            if (target is null) continue;
+
+            target.type = LimtoRoomType.Event;
+            target.eventStage = rule.stage;
+            target.enemySetId = null;
+            target.packGrade = null;
+            target.packs.Clear();
+        }
+    }
+
     /// <summary>Applies the dial sheet's ordered rule list to the section's free rooms.</summary>
     private static void PlaceByRules(Rng rng, List<SectionRule> rules, int section, int roomCount,
         List<RunRoom> free)
@@ -566,10 +618,14 @@ public sealed class MapGenerator
                 case "ROOMS":
                 case "NORMAL":
                 case "BOSS_EVENT":
+                // EVENT counts come from the measured distribution: the sheet's event fields
+                // (sectionChances vs total) do not reproduce the wire. See Calibration
+                // .EventCountBySection and docs/DRIFT.md D-5.
+                case "EVENT":
                     continue;
             }
 
-            var count = Math.Max(0, rule.count ?? 0);
+            var count = Math.Max(0, rule.CountValue);
             if (rule.conditions is { Count: > 0 })
             {
                 var ok = true;
@@ -597,10 +653,28 @@ public sealed class MapGenerator
                 {
                     "ELITE" => LimtoRoomType.Elite,
                     "TEMPTATION" => LimtoRoomType.Temptation,
-                    "EVENT" => LimtoRoomType.Event,
                     _ => LimtoRoomType.Normal,
                 };
             }
+        }
+
+        PlaceEvents(rng, section, free, ref cursor);
+    }
+
+    /// <summary>EVENT rooms from the measured per-section count distribution.</summary>
+    private static void PlaceEvents(Rng rng, int section, List<RunRoom> free, ref int cursor)
+    {
+        var table = Calibration.EventCountBySection.TryGetValue(section, out var t)
+            ? t
+            : Calibration.EventCountBySection[5];
+        var idx = rng.WeightedIndex(table.Select(x => x.Weight).ToList());
+        var count = idx >= 0 ? table[idx].Count : 0;
+
+        for (var i = 0; i < count && cursor < free.Count; i++)
+        {
+            var room = free[cursor++];
+            if (room.type != LimtoRoomType.Normal) continue;
+            room.type = LimtoRoomType.Event;
         }
     }
 

@@ -27,6 +27,38 @@ public class MechanicsTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
+    // ── the dials sheet ───────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public void TheTuningSheetIsActuallyParsed()
+    {
+        var bundle = TestData.RequireBundle();
+        Assert.True(bundle.DialsAvailable, "schema-craft-dials not loaded: "
+            + string.Join("; ", bundle.Diagnostics));
+
+        var dials = bundle.Dials;
+        Assert.Equal(5, dials.Roll.FreeRollsPerSegment);
+        Assert.Equal(5, dials.Scenario.SegmentCount);
+        Assert.Equal(4, dials.Scenario.MaxSync);
+        Assert.Equal(3, dials.Scenario.PackChoiceCount);
+        Assert.Equal(3, dials.Reward.EliteSwapChoices);
+        Assert.Equal(3, dials.Reward.EliteFragmentAmount);
+        Assert.Equal(3, dials.Reward.BossRerollAmount);
+        Assert.NotEmpty(dials.Pack.MixNormal);
+        Assert.NotEmpty(dials.Pack.MixElite);
+        Assert.NotEmpty(dials.Map.GradeWeightsNormalBySegment);
+
+        // The ordered room rules include the two stage-bearing boss events.
+        Assert.NotEmpty(dials.Map.SectionRules);
+        Assert.Contains(dials.Map.SectionRules, r => r.type == "ELITE" && r.AppliesTo(3));
+        Assert.Contains(dials.Map.SectionRules, r => r.type == "BOSS_EVENT" && r.stage == 1);
+        var boss1 = dials.Map.SectionRules.First(r => r.type == "BOSS_EVENT" && r.stage == 1);
+        Assert.Equal(new[] { 3, 3 }, boss1.sections!);
+        Assert.True(boss1.force.GetValueOrDefault());
+        Assert.Contains(boss1.conditions!, c => c.type == "BOSS_CLEARED"
+                                               && c.keys!.Contains("JUN"));
+    }
+
     // ── D-1: the die law ──────────────────────────────────────────────────────
 
     [SkippableFact]
@@ -84,6 +116,8 @@ public class MechanicsTests : IDisposable
         var free = bundle.Dials.Roll.FreeRollsPerSegment;
         Assert.Equal(5, free); // LimtoMapLogic.FreeRollsPerSegment
 
+        // The probe prefers the *shallowest* reachable room so it dawdles instead of beelining
+        // for the section boss; each run still ends, and the invariant is checked at every step.
         var state = await StartRunAsync();
         var maxPerTest = 0;
 
@@ -91,7 +125,7 @@ public class MechanicsTests : IDisposable
              state.status is LimtoRunStatus.Explore or LimtoRunStatus.MoveSelect
                  or LimtoRunStatus.InBattle or LimtoRunStatus.Choice; step++)
         {
-            state = NextState(await AdvanceAsync(state));
+            state = NextState(await AdvanceAsync(state, shallow: true));
 
             // Penalties are per section and rule-checkable at every point: the surplus rolls
             // (rolls not paid for by a reserve roll) past `free` each add exactly one entry.
@@ -222,6 +256,63 @@ public class MechanicsTests : IDisposable
         }
     }
 
+    // ── boss progression (D-16) ───────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task ClearingTheDefaultBossUnlocksTheStageOneBossEventNextRun()
+    {
+        // Run 1: win everything, which must record JUN as cleared on the account.
+        var state = await StartRunAsync();
+        for (var step = 0; step < 4000 && state.status is not (LimtoRunStatus.EndClear
+                 or LimtoRunStatus.EndFail or LimtoRunStatus.EndGiveUp); step++)
+            state = NextState(await AdvanceAsync(state));
+        Assert.Equal(LimtoRunStatus.EndClear, state.status);
+
+        As<WireAcquireResult>(await _engine.AcquireRewardAsync(
+            new ReqAcquireReward { runningId = 1, seq = state.seq }));
+
+        // `record` on the wire is only {playCount, clearCount, bestSection}; the boss progress
+        // lives on GetLimtoChessInfo.bossClearList.
+        var info = As<WireGetInfoResult>(await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
+        Assert.Contains(info.bossClearList, b => b.bossKey == "JUN" && b.state == "CLEAR");
+
+        var started = As<WireStartResult>(await _engine.StartAsync(new ReqStart
+        {
+            runningId = 1, isAutoSelect = true, startPersonalityIds = new List<int>(),
+        }));
+        state = started.run!.state!;
+        Assert.Contains(state.bossClearsAtStart, b => b.bossKey == "JUN" && b.state == "CLEAR");
+
+        // The generator must have placed the stage-1 boss event room in section 3.
+        var stageRoom = started.run.map!.rooms.FirstOrDefault(r =>
+            r.section == 3 && r.type == LimtoRoomType.Event);
+        Assert.NotNull(stageRoom);
+
+        var sawBossEvent = false;
+        for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                 or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle or LimtoRunStatus.Choice; step++)
+        {
+            if (state.pending is { kind: LimtoChoiceKind.Event, eventId: 201 } boss)
+            {
+                Assert.Equal(5, boss.eventOptions!.Count);
+                // Option 0 is `FinalBoss` for CLEANERS: it sets the final boss and its room.
+                var reply = await _engine.SelectChoiceAsync(new ReqSelectChoice
+                {
+                    runningId = 1, seq = state.seq, kind = LimtoChoiceKind.Event,
+                    selectedIndexes = new List<int> { 0 },
+                });
+                var after = NextState(reply);
+                Assert.Equal("CLEANERS", after.finalBossKey);
+                Assert.Equal(201, after.bossChoice?.eventId);
+                sawBossEvent = true;
+                break;
+            }
+            state = NextState(await AdvanceAsync(state, shallow: true));
+        }
+
+        Assert.True(sawBossEvent, "the stage-1 boss event room never appeared in section 3");
+    }
+
     // ── driver ────────────────────────────────────────────────────────────────
 
     private async Task<WireRunStateView> StartRunAsync()
@@ -235,7 +326,7 @@ public class MechanicsTests : IDisposable
         return start.run!.state!;
     }
 
-    private async Task<Reply> AdvanceAsync(WireRunStateView state)
+    private async Task<Reply> AdvanceAsync(WireRunStateView state, bool shallow = false)
     {
         switch (state.status)
         {
@@ -244,7 +335,10 @@ public class MechanicsTests : IDisposable
             case LimtoRunStatus.MoveSelect:
                 return await _engine.MoveAsync(new ReqMove
                 {
-                    runningId = 1, seq = state.seq, roomId = state.lastRoll!.reachableRoomIds[^1],
+                    runningId = 1, seq = state.seq,
+                    roomId = shallow
+                        ? state.lastRoll!.reachableRoomIds[0]
+                        : state.lastRoll!.reachableRoomIds[^1],
                 });
             case LimtoRunStatus.InBattle:
                 return await _engine.EndBattleAsync(new ReqEndBattle

@@ -26,13 +26,27 @@ public class CalibrationGateTests
         return doc.RootElement.Clone();
     }
 
-    private static List<RunMap> Generate(int count)
+    private static List<RunMap> Generate(int count) => Generate(count, Array.Empty<string>());
+
+    private static List<RunMap> Generate(int count, IReadOnlyCollection<string> clearedBossKeys)
     {
         var bundle = TestData.RequireBundle();
         var generator = new MapGenerator(bundle);
         var maps = new List<RunMap>(count);
-        for (var seed = 10_000; seed < 10_000 + count; seed++) maps.Add(generator.Generate(new Rng(seed)));
+        for (var seed = 10_000; seed < 10_000 + count; seed++)
+            maps.Add(generator.Generate(new Rng(seed), clearedBossKeys));
         return maps;
+    }
+
+    /// <summary>Every final-boss key cleared: the state the corpus was captured in for most
+    /// runs, which is what gates the account-gated boss-event room (docs/DRIFT.md D-16).</summary>
+    private static List<RunMap> GenerateWithAllBossClears(int count)
+    {
+        var bundle = TestData.RequireBundle();
+        var keys = (bundle.Main?.finalBossList ?? new List<LimtoSchemaCraft.Static.FinalBossRow>())
+            .Select(b => b.key)
+            .ToList();
+        return Generate(count, keys);
     }
 
     private static double Pct(int count, int total) => total == 0 ? 0 : 100.0 * count / total;
@@ -70,6 +84,7 @@ public class CalibrationGateTests
     {
         var calibration = LoadCalibration();
         var maps = Generate(Samples);
+        var clearedMaps = GenerateWithAllBossClears(Samples);
         var fixedTypes = new HashSet<string>
         {
             LimtoRoomType.Rest, LimtoRoomType.SectionBoss, LimtoRoomType.FinalBoss, LimtoRoomType.Start,
@@ -87,7 +102,11 @@ public class CalibrationGateTests
             }
             var corpusTotal = corpusDraw.Values.Sum();
 
-            var generated = maps
+            // Section 3's corpus share includes the boss-event room, which only exists for
+            // accounts that have cleared JUN, so that one cell is measured against a
+            // generator run where every boss is cleared. Everything else is a fresh account.
+            var source = section == 3 ? clearedMaps : maps;
+            var generated = source
                 .SelectMany(m => m.rooms)
                 .Where(r => r.section == section && !fixedTypes.Contains(r.type))
                 .GroupBy(r => r.type)

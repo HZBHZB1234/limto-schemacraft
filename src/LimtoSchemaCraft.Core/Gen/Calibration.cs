@@ -73,6 +73,29 @@ public static class Calibration
         [5] = new[] { ("NORMAL", 570), ("ELITE", 210), ("EVENT", 138), ("TEMPTATION", 82) },
     };
 
+    /// <summary>
+    /// EVENT rooms per section, from 289 captured maps.
+    ///
+    /// The dial sheet's own event rules (`event12` chance 0.3/0.4, `event34` 0.65/0.7,
+    /// `event5` 0.8, with `total: [1,2]`) do NOT reproduce this: s1 measures 0.49 events per
+    /// section against a rule that predicts 0.30. Something outside `SectionRules` also turns
+    /// rooms into events, so the measured count is the authority here (docs/DRIFT.md D-5).
+    ///
+    /// Section 3's corpus figure is 0.125/0.505/0.370 for 0/1/2 events, but it includes the
+    /// account-gated boss-event room; the value below is the non-boss part, which is what a
+    /// fresh account can get.
+    /// </summary>
+    public static readonly Dictionary<int, (int Count, int Weight)[]> EventCountBySection = new()
+    {
+        [1] = new[] { (0, 509), (1, 491) },
+        [2] = new[] { (0, 370), (1, 630) },
+        // Section 3: 1.25 events total per captured map, of which one is the account-gated
+        // boss-event room, so the regular part is only 0.25.
+        [3] = new[] { (0, 750), (1, 250) },
+        [4] = new[] { (0, 232), (1, 768) },
+        [5] = new[] { (0, 180), (1, 820) },
+    };
+
     /// <summary>Pack grade per section. Measured shares:
     /// s1 g1 .661 g2 .305 g3 .033 | s2 g1 .460 g2 .389 g3 .142 g4 .008
     /// s3 g1 .154 g2 .487 g3 .339 g4 .014 | s4 g2 .461 g3 .497 g4 .029 | s5 g3 .840 g4 .133 g5 .016 g6 .011</summary>

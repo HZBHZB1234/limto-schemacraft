@@ -74,7 +74,9 @@ public sealed class ScenarioDials
     public int MentalMax = 45;
     public int AutoFormationRollsPerDay = 3;
     public int AutoFormationDeckMax = 3;
-    public int AutoFormationDeckPickUsesRoll;
+    public bool AutoFormationDeckPickUsesRoll;
+    public bool AutoFormationDeckOverlay;
+    public bool AutoFormationDecksPersist;
     public List<int> AutoFormationBonusByClearedSegment = new() { 0, 2, 2, 3, 3, 3 };
     public int AutoFormationBonusFirstBossEntered = 1;
     public int AutoFormationBonusMax = 3;
@@ -176,7 +178,14 @@ public sealed class SectionRule
     public string id = "";
     public string type = "";
     public List<int>? sections;
-    public int? count;
+
+    /// <summary>`count` is a scalar for ELITE/EVENT/TEMPTATION rules but the range
+    /// `[min,max]` for ROOMS, so it is read through a converter that accepts both.</summary>
+    [System.Text.Json.Serialization.JsonConverter(typeof(FlexibleIntListConverter))]
+    public List<int>? count;
+
+    /// <summary>How many rooms this rule wants; for a `[min,max]` range the minimum.</summary>
+    public int CountValue => count is { Count: > 0 } c ? c[0] : 0;
     public double? chance;
     public List<double>? sectionChances;
     public List<int>? total;
@@ -242,4 +251,45 @@ public sealed class ChoicePenaltyDials
     public bool Enabled = true;
     public bool PenaltyEnabled;
     public bool ShowInRoomInfo = true;
+}
+
+/// <summary>
+/// Accepts either a scalar (`"count": 1`) or a range (`"count": [6, 8]`) for a dial field that
+/// the sheet uses both ways.
+/// </summary>
+public sealed class FlexibleIntListConverter : System.Text.Json.Serialization.JsonConverter<List<int>?>
+{
+    public override List<int>? Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert,
+        System.Text.Json.JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case System.Text.Json.JsonTokenType.Null:
+                return null;
+            case System.Text.Json.JsonTokenType.Number:
+                return new List<int> { reader.GetInt32() };
+            case System.Text.Json.JsonTokenType.StartArray:
+            {
+                var list = new List<int>();
+                while (reader.Read() && reader.TokenType != System.Text.Json.JsonTokenType.EndArray)
+                {
+                    if (reader.TokenType == System.Text.Json.JsonTokenType.Number)
+                        list.Add(reader.GetInt32());
+                }
+                return list;
+            }
+            default:
+                reader.Skip();
+                return null;
+        }
+    }
+
+    public override void Write(System.Text.Json.Utf8JsonWriter writer, List<int>? value,
+        System.Text.Json.JsonSerializerOptions options)
+    {
+        if (value is null) { writer.WriteNullValue(); return; }
+        writer.WriteStartArray();
+        foreach (var item in value) writer.WriteNumberValue(item);
+        writer.WriteEndArray();
+    }
 }
