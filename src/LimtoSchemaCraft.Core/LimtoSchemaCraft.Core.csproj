@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Pure game logic. Deliberately references NO OpenLethe assembly: the host's
+       HandlerContext is internal and the plugin loads into a collectible
+       AssemblyLoadContext, so every coupling to host internals is a future break.
+       Core reads the static tables itself and serialises its own wire shapes. -->
+  <PropertyGroup>
+    <RootNamespace>LimtoSchemaCraft</RootNamespace>
+    <AssemblyName>LimtoSchemaCraft.Core</AssemblyName>
+    <Description>SchemaCraft (Limtochess) run engine for the OpenLethe single-player server.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LimtoSchemaCraft.Tests" />
+  </ItemGroup>
+
+</Project>
