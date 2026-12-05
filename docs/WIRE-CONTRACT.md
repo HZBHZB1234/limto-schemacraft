@@ -209,3 +209,29 @@ LimtoChessRewardPreview:   rewardList[] (Element), passExp
 | 掷骰 `lastRoll.value` | 1: 25.2% / 2: 37.9% / 3: 36.9%（n=9350）→ **不等于** `faces` 字面分布（见 GENERATOR-SPEC §4） |
 | `sectionBossRoomIds` | 长度 5，每段一个 |
 | 起始 `startRoomId` | 0（房间 id 全局 0..N-1） |
+
+---
+
+## 附：响应形状以 `data/wire-schema.json` 为准（机器可校验）
+
+上面各节是"每个端点该有什么"的散文描述；**真正的判据**是
+`data/wire-schema.json`（`tools/limto_wireschema.py` 从 51 981 条真机响应里挖出来）：
+它对 **15 个端点 / 229 个对象路径**记录官方实际发出过的**字段集合**，
+并标出该路径是否出现过空数组、是否为 nullable。
+
+`tests/LimtoSchemaConformanceTests.cs` 把插件完整打一局（覆盖全部 15 个端点），
+把每个响应序列化后**逐字段**对账这张表：出现表外字段即失败，字段类型不符即失败。
+它已经抓到并修掉了 8 处"看起来合理但官方从不发"的东西：
+
+| 曾被我方多发 | 官方事实 |
+|---|---|
+| `state.seed` | 官方不发 seed（`clientSeed` 单发） |
+| `state.choicePenalties` | `PenaltyEnabled=false`，从不出现 |
+| `room.bonus` / `room.eliteEffects` / `room.eventStage` | 房间上只有 8 个字段 |
+| Roll/Move 响应带 `map` / `vision` | 只有选择类响应带 |
+| `sinners[].egos` 恒存在（空数组） | 为空时**整个字段省略** |
+| `currentBattle.retryCount` 新战斗即有 | 首次战斗不发，重试后才发 |
+| `start` 时 `vision.rooms` 非空 | 开局 `vision` 只有 `rooms: []` |
+| 段推进后 `rollPenalties` 残留 | 换段即清空 |
+
+维护方式：游戏更新后重跑 `python tools/limto_wireschema.py`，diff 结论写进 DRIFT。

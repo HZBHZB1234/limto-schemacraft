@@ -974,9 +974,12 @@ public sealed class LimtoEngine
         // roll can never leap from one section into the next without fighting it.
         var dist = run.map.Distances(run.currentRoomId,
             id => !run.map.IsBoss(id) || run.visitedRoomIds.Contains(id));
+        // A destination is never a room already visited — including a cleared boss, which stays
+        // *traversable* (you may roll past it into the next section) but cannot be re-entered:
+        // the corpus shows one section-boss reward per section, ~5 per run.
         var candidates = dist
             .Where(kv => kv.Key != run.currentRoomId)
-            .Where(kv => !run.visitedRoomIds.Contains(kv.Key) || run.map.IsBoss(kv.Key))
+            .Where(kv => !run.visitedRoomIds.Contains(kv.Key))
             .ToList();
 
         var reachable = candidates

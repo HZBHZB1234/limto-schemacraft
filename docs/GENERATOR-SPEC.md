@@ -202,3 +202,38 @@ s1 `NORMAL` 恰好 6 个 id、计数 281/262/258/253（近似均匀）。
 2. **叶子节点过少**（degree-1 只有 6.7%，应为 16.2%）：`AddExtraEdges` 把环边加到路径端点上，
    吃掉了每段仅有的两个叶子。改为**环边永不吃叶子**（`degree < 2` 的两端跳过），
    并把各 concept 的环边数上调（LOOP 2 / MAZE 3 / BRANCH 2 / TREE 2 / STUBS 1）。
+
+---
+
+## 8. 调参表（`schema-craft-dials.json`）—— 本文件最重要的补充
+
+`schema-craft-dials.json` 是游戏**自己的调参表**，`LimtoMapDials` / `LimtoScenarioDials` /
+`LimtoRewardDials` / `LimtoPackDials` / `LimtoMapLogic` / `LimtoEventDials` 各组里就是
+那四个具名步骤**会用到但没写进二进制**的每一个数字。接入它之后，以下几项从"校准猜测"
+变成"读表"：
+
+| 逻辑 | 表里的字段 | 校验 |
+|---|---|---|
+| 每段房间规则 | `SectionRules`（ROOMS/ELITE/ELITE2/TEMPTATION/EVENT/BOSS_EVENT） | 类型分布门禁通过（含 s3 用"全 Boss 已清"的图对账） |
+| 卡包配方 | `LimtoPackDials.MixNormal/MixElite` + `MixWeights*BySegment` | `selectCount` 落在 `{2,3}`，80.6/19.4% 与语料一致 |
+| 卡包等级 | `LimtoMapDials.GradeWeights*BySegment`（6 档权重） | 等级分布门禁通过 |
+| 掷骰经济 | `LimtoMapLogic.FreeRollsPerSegment = 5` | 每一次图式歪曲追加都是"该段第 6 次及以上投掷" |
+| 奖励数值 | `EliteSwapChoices=3`、`EliteFragmentAmount=3`、`BossRerollAmount=3`、`RestRerollBonus=2`、`RestFreeRolls=1` | 与线上 `amount` 逐字段一致 |
+| 卡包选择 | `PackKeepNormal=2` / `PackKeepElite=3`、`PackChoiceCount=3`、`RoomPackListSize=6` | `PACK.selectCount ∈ {2,3}`、`offerIndexes` 长度 3、`roomPacks` 恒 6 |
+| 上限 | `MaxSync=4`、`FragmentCostBySync=[2,3,3]`、`SegmentCount=5` | 同 `UnownedSyncCap`/通行证路径 |
+| Boss 进度 | `BOSS_EVENT` + `conditions` + `when: UNLOCK` | 清 JUN 后第 3 段出现阶段 1 事件房（真机 HTTP 验证过） |
+
+### 8.1 两处"表说不通"的地方（已记录在 DRIFT）
+
+1. **事件房数量**：`event12` 的 `chance 0.3/0.4` 预测第 1 段 0.30 个事件，289 张真机地图实测
+   **0.49**。所以事件数量改用实测分布（`Calibration.EventCountBySection`），
+   ELITE/TEMPTATION/BOSS_EVENT 仍然是规则驱动。
+2. **诱惑代价权重**：`temptationList.slotList[].costWeightList` 在 253 次实测里**没有被使用**
+   （`EMPTY_SINNER/JOINED_SINNER/ANY_SINNER` 恒为表里的基础 `rollCost` 2/1/0）。
+
+### 8.2 掷骰：一个曾经被误判的"缺陷"
+
+`faces = [1,1,2,2,2,3,3,3]` 是**两个 1、三个 2、三个 3** ⇒ 25/37.5/37.5%，
+与语料 9472 次的 25.22/37.82/36.97% 一致（χ²=1.12，p≈0.57）。
+早先的"37.5/37.5/25 与实测矛盾"是把数组数错的结论，**没有**任何偏差需要修正；
+`Gen/DiceLaw.cs` 现在按表字面实现，并由 1.5pp 门禁钉死。

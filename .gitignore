@@ -20,3 +20,5 @@ __pycache__/
 
 # corpus access is by absolute path, never vendored:
 # captures, decompiled sources and game static data must NOT be committed here.
+# local live-verification sandbox (server publish + plugin + run state)
+_verify/

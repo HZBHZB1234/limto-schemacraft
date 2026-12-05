@@ -169,20 +169,33 @@
 
 ---
 
-## D-16 · 区段 Boss 事件 / 多阶段 Boss 未接入（未做）
+## D-16 · 区段 Boss 事件 / 多阶段 Boss —— 已接入（阶段 2/3 的部分规则未复现）
 
-`SectionRules` 的 `BOSS_EVENT`（stage 1..3）要求账号已清除前置 Boss
-（`requiredBossClears` / `requiresUnlockedStage`），并带 `placement` 规则
-（贴着 REST、`outsideBand`、`MUST_PASS`）。我们目前：
+官方进度线：先清掉 `JUN`，之后第 3 段出现一个**阶段 1 Boss 事件房**，其选项可以
+**选择最终 Boss**（`CLEANERS / RICARDO / ALLEY`）、或解锁阶段 2（要求三者都清过）、
+或拒绝；阶段 2/3 在 `SectionRules` 里是 `when: UNLOCK`，因此是**局内动态放置**。
 
-* 不生成 boss-event 房；
-* `state.bossChoice` / `bossStageUnlocked` / `bossDeclined` / `finalBossKey` 恒不下发；
-* 最终 Boss 固定为 `finalBossList` 的 `isDefault` 项（JUN）；
-* 账号级 `bossClearList` 恒空。
+**已实现**：账号级 `RunRecord.bossClearList`（`{bossKey, state: CLEAR|ENCOUNTER, count}`，
+`GetLimtoChessInfo.bossClearList` 下发，`state.bossClearsAtStart` 随开局镜像、
+领奖时回写）；生成器按 `BOSS_EVENT` 阶段 1 的 `conditions`（`BOSS_CLEARED ["JUN"]`）
+把第 3 段离 REST 最近的 NORMAL 房改成事件房；`FinalBoss` / `BossStageUnlock` /
+`BossDecline` 三个 effect 分别设置 `finalBossKey` + `bossChoice` + 最终 Boss 房敌人集、
+`bossStageUnlocked`（并动态放置该阶段事件房）、`bossDeclined`；
+`segmentBossKey/segmentBossSegment` 落成 `sectionBossOverrides` 并替换该段 Boss 敌人集。
 
-**影响**：**少了官方那套"先打 JUN 解锁下一阶段最终 Boss"的进度线**，一局永远是同一条
-最终 Boss 路线。这是当前最大的功能缺口，但需要账号级进度存储（`RunRecord.bossClearList`）
-与 placement 规则一起做，不是单点改动。
+**未复现**：`placement` 规则里 `outsideBand` / `MUST_PASS` / `NEW`（新建房间而非替换）
+三种放置模式；`BossChoicePolicy: HideAfterLock` 的隐藏策略；阶段 3 的解锁条件
+（表里 203 只有 `requiresUnlockedStage: 3`，没写谁解锁它，暂按"阶段 2 解锁后即可"处理）。
+
+---
+
+## D-18 · 可达集合的两条规则（已按语料校正）
+
+1. **Boss 是关口**：`lastRoll.reachableRoomIds` 不能用纯 BFS —— 从一段的 REST 掷出 3 点
+   原本可以**直接跳过该段 Boss** 进入下一段（回归测试里表现为"一路打到最终 Boss，
+   却一次区段 Boss 奖励都没触发"）。现在未清过的 Boss 房是**不可穿越**的，
+   清过之后可穿越但**不能再次进入**（语料一局约 5 次 Boss 胜利，不是 16 次）。
+2. **已访问的房间不再是目的地**（含已清 Boss）。
 
 ---
 
