@@ -1,0 +1,7 @@
+{
+  "id": "limto-schemacraft",
+  "version": "0.1.0",
+  "entry": "OpenLethe.LimtoSchemaCraft.dll",
+  "enabled": true,
+  "description": "SchemaCraft (Limtochess) mode: the 15 /api/*LimtoChess* endpoints the OpenLethe server does not provide."
+}

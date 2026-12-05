@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LimtoSchemaCraft.Plugin</RootNamespace>
+    <AssemblyName>OpenLethe.LimtoSchemaCraft</AssemblyName>
+    <Description>SchemaCraft (Limtochess) endpoints for the OpenLethe single-player server.</Description>
+
+    <!-- Reference checkouts of the host are not vendored. Override on the command line:
+           dotnet build -p:OpenLetheServerRoot=D:\path\to\PortableLethe\server\src -->
+    <OpenLetheServerRoot Condition="'$(OpenLetheServerRoot)' == ''">E:\desktop\work\PortableLethe\server\src</OpenLetheServerRoot>
+    <OpenLethePluginHostProject>$(OpenLetheServerRoot)\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj</OpenLethePluginHostProject>
+    <OpenLetheDataProject>$(OpenLetheServerRoot)\OpenLethe.Data\OpenLethe.Data.csproj</OpenLetheDataProject>
+    <HasHost Condition="Exists('$(OpenLethePluginHostProject)') And Exists('$(OpenLetheDataProject)')">true</HasHost>
+    <HasHost Condition="'$(HasHost)' == ''">false</HasHost>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(HasHost)' == 'true'">
+    <DefineConstants>$(DefineConstants);HAVE_HOST</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(HasHost)' == 'true'">
+    <!-- Private=false: the host already loaded these assemblies, and PluginLoadContext
+         resolves unknown names through the default context, so both sides share one copy.
+         Shipping a second copy is exactly what would break `is IPlugin` at load time. -->
+    <ProjectReference Include="$(OpenLethePluginHostProject)" Private="false" />
+    <ProjectReference Include="$(OpenLetheDataProject)" Private="false" />
+    <ProjectReference Include="$(OpenLetheServerRoot)\OpenLethe.Server\OpenLethe.Server.csproj"
+                      Private="false" Condition="Exists('$(OpenLetheServerRoot)\OpenLethe.Server\OpenLethe.Server.csproj')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LimtoSchemaCraft.Core\LimtoSchemaCraft.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The plugin is loaded into an ASP.NET Core host, so it compiles against the shared
+         framework rather than shipping its own copy of it. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <Target Name="WarnWhenHostMissing" BeforeTargets="CoreCompile" Condition="'$(HasHost)' != 'true'">
+    <Warning Text="OpenLethe host assemblies not found under '$(OpenLetheServerRoot)'; this build produces a stub assembly with no IPlugin. Pass -p:OpenLetheServerRoot=..." />
+  </Target>
+
+</Project>
