@@ -102,6 +102,7 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
 
     sections_seen: set[int] = set()
     chains: dict[str, int] = {}
+    last_chain: str | None = None
     steps = 0
 
     while state["status"] not in ENDED and steps < max_steps:
@@ -157,6 +158,9 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
                 raise SystemExit(f"status CHOICE with no pending or temptation: {json.dumps(state)[:300]}")
 
             chains[kind] = chains.get(kind, 0) + 1
+            if last_chain == "EVENT" and kind == "PACK":
+                chains["EVENT>PACK"] = chains.get("EVENT>PACK", 0) + 1
+            last_chain = kind
             if kind == "EVENT" and pending.get("eventId") in (201, 202, 203):
                 chains["EVENT:boss"] = chains.get("EVENT:boss", 0) + 1
             if kind == "SECTION_BOSS_REWARD":

@@ -18,7 +18,7 @@ DLL 插件：把游戏里**图式构筑**模式的 15 个 `/api/*LimtoChess*` �
 | 引擎（建局/掷骰/移动/战斗/构筑/领奖） | ✅ 15 个操作全部实现，含精英奖励链、段 Boss 奖励→卡包、图式歪曲、事件两阶段、Boss 进度线 |
 | 插件外壳（IPlugin + 15 路由） | ✅ 对真实宿主编译通过，`tools/pack.ps1` 出三文件部署包 |
 | **真机验证** | ✅ 已在本机 OpenLethe 上跑通：插件加载 → 15 路由挂上 → HTTP 全流程整局通关（见下） |
-| 校准与门禁 | ✅ `data/calibration.json` + 6 项分布/协议门禁（**31 测试全绿**） |
+| 校准与门禁 | ✅ `data/calibration.json` + 分布与协议门禁（**32 测试全绿**） |
 
 ### 真机验证（不是单元测试）
 
@@ -44,7 +44,7 @@ OK: 97 requests, every endpoint answered, run completed.
 dotnet test tests\LimtoSchemaCraft.Tests
 ```
 
-31 项：地图结构不变量（每项 300 张）、同 seed 可重放、整局打通、seq/重复开局/
+32 项：地图结构不变量（每项 300 张）、同 seed 可重放、整局打通、seq/重复开局/
 区段奖励专用端点等状态机约束、掷骰与卡包分布门禁、调参表确实被解析、Boss 进度线
 （清 JUN → 下一局出现阶段 1 Boss 事件 → 选最终 Boss）、以及**协议一致性测试**
 （整局每个响应逐字段对账真机 schema，任何"官方没发过的字段"直接失败）。

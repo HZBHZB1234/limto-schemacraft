@@ -70,8 +70,10 @@
 五类 `SINNER / SWAP / KEYWORD / EGO / PERSONALITY` 与抓包分布对应。
 跳过选项按 `skipPenaltyList` 加权抽一条（理智/泛用残片生效；体力·攻击等级·拼点威力
 是战斗侧属性，本服务端不追踪）。
-**未做**：`PackRandom / PackKeyword / PackGradeOpen` 应开出 PACK（线上 `EVENT→PACK` 110 次），
-目前只生效代价不开包；`SwapAffiliation*` 的阵营语义、`costDeltaList` 的费用漂移未实现。
+**已做（后续补齐）**：`PackRandom / PackKeyword / PackGradeOpen` 会在**事件房本身**开出卡包
+（线上 `EVENT→PACK` 110 次转移），由 `APackEventOptionOpensAPackOnTheEventRoom` 钉住。
+**未做**：`SwapAffiliation*` 的阵营语义、`costDeltaList` 的费用漂移、`EgoKeywordPick` /
+`RecruitPick` 的二级候选池筛选（见 D-7）、`RerollToGeneric` 的残片兑换语义。
 `LimtoChoicePenaltyDials.PenaltyEnabled = false`，所以完全不写 choicePenalties（与线上一致）。
 
 ---

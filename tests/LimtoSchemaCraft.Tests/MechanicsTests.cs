@@ -256,6 +256,65 @@ public class MechanicsTests : IDisposable
         }
     }
 
+    // ── event effects ─────────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task APackEventOptionOpensAPackOnTheEventRoom()
+    {
+        // Event 4's first option is `PackRandom` (hardship tier 2); event 8's third is
+        // `PackGradeOpen`. Either must land on a PACK pending for the *event's* room, which is
+        // the EVENT -> PACK transition captured 110 times.
+        for (var attempt = 0; attempt < 24; attempt++)
+        {
+            var state = await StartRunAsync();
+            for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                     or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle
+                     or LimtoRunStatus.Choice; step++)
+            {
+                if (state.pending is { kind: LimtoChoiceKind.Event } evt
+                    && evt.eventId is 4 or 8)
+                {
+                    var optionIndex = evt.eventId == 4 ? 0 : 2;
+                    var roomId = evt.roomId;
+                    var next = NextState(await _engine.SelectChoiceAsync(new ReqSelectChoice
+                    {
+                        runningId = 1, seq = state.seq, kind = LimtoChoiceKind.Event,
+                        selectedIndexes = new List<int> { optionIndex },
+                    }));
+                    Assert.Equal(LimtoRunStatus.Choice, next.status);
+                    Assert.Equal(LimtoChoiceKind.Pack, next.pending?.kind);
+                    Assert.Equal(roomId, next.pending?.roomId);
+                    Assert.True(next.pending!.cards!.Count > 0, "the pack has no cards");
+                    return;
+                }
+
+                state = NextState(await AdvanceAsync(state));
+                if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndFail
+                    or LimtoRunStatus.EndGiveUp) break;
+            }
+
+            // Retire the run so the next attempt may start one (one run at a time on purpose).
+            if (state.status is not (LimtoRunStatus.EndClear or LimtoRunStatus.EndFail
+                or LimtoRunStatus.EndGiveUp))
+            {
+                var gaveUp = NextState(await _engine.GiveUpAsync(
+                    new ReqGiveUp { runningId = 1, seq = state.seq }));
+                state = gaveUp.status == LimtoRunStatus.Choice ? state : gaveUp;
+            }
+            var info = As<WireGetInfoResult>(await _engine.GetInfoAsync(new ReqGetInfo
+            {
+                runningId = 1,
+            }));
+            if (info.run is not null)
+                await _engine.AcquireRewardAsync(new ReqAcquireReward
+                {
+                    runningId = 1, seq = info.run.state!.seq,
+                });
+        }
+
+        Assert.Fail("no pack-carrying event option appeared in 24 runs");
+    }
+
     // ── boss progression (D-16) ───────────────────────────────────────────────
 
     [SkippableFact]

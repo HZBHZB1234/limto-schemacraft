@@ -1558,6 +1558,18 @@ public sealed class LimtoEngine
         }
 
         if (chosen is not null) ApplyEventEffect(run, chosen);
+
+        // `PackRandom` / `PackKeyword` / `PackGradeOpen` open a pack on the event's own room;
+        // the corpus shows EVENT -> PACK as the next pending in 110 captured transitions.
+        if (chosen is not null && OpensPack(chosen))
+        {
+            var band = Math.Clamp(run.section, 1, 6);
+            var pack = PickPackForReward(run, new WireRewardPack { minGrade = 1, maxGrade = band }, null);
+            run.pending = BuildPack(run, pending.roomId, pack, 0);
+            run.seq++;
+            return ChoiceReply(run);
+        }
+
         FinishChoice(run);
         return ChoiceReply(run);
     }
@@ -1609,6 +1621,10 @@ public sealed class LimtoEngine
                 return false;
         }
     }
+
+    /// <summary>Event effects that hand the player a pack instead of a flat resource.</summary>
+    private static bool OpensPack(EventOptionRow option) => option.effect
+        is "PackRandom" or "PackKeyword" or "PackGradeOpen";
 
     /// <summary>Records that the run met a final boss without clearing it yet.</summary>
     private static void MarkBossEncounter(RunState run, string? bossKey)
