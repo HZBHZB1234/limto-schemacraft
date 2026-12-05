@@ -833,18 +833,28 @@ public sealed class LimtoEngine
     {
         if (run.map is null) return new List<int>();
         var dist = run.map.Distances(run.currentRoomId);
-        var reachable = dist
-            .Where(kv => kv.Key != run.currentRoomId && kv.Value <= value)
+        var candidates = dist
+            .Where(kv => kv.Key != run.currentRoomId)
             .Where(kv => !run.visitedRoomIds.Contains(kv.Key) || run.map.IsBoss(kv.Key))
+            .ToList();
+
+        var reachable = candidates
+            .Where(kv => kv.Value <= value)
             .Select(kv => kv.Key)
             .OrderBy(id => id)
             .ToList();
-        if (reachable.Count == 0)
+        if (reachable.Count > 0) return reachable;
+
+        // Progress guarantee: a dead end must still offer the nearest unvisited room,
+        // otherwise a run can stall in a corner and the client has nothing to send.
+        var nearest = candidates.Where(kv => !run.visitedRoomIds.Contains(kv.Key)).ToList();
+        if (nearest.Count > 0)
         {
-            // Dead end: allow any adjacent room so the player can never be stuck.
-            reachable = run.map.Neighbours(run.currentRoomId).ToList();
+            var min = nearest.Min(kv => kv.Value);
+            return nearest.Where(kv => kv.Value == min).Select(kv => kv.Key).OrderBy(id => id).ToList();
         }
-        return reachable;
+
+        return run.map.Neighbours(run.currentRoomId).ToList();
     }
 
     // ── pending builders ──────────────────────────────────────────────────────
