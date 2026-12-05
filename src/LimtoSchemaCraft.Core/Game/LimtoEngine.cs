@@ -154,6 +154,9 @@ public sealed class LimtoEngine
             runningId = req.runningId == 0 ? 1 : req.runningId,
             seed = seed,
             rngState = rng.State,
+            // `clientSeed` is per RUN, not per roll: the corpus keeps it constant for the
+            // whole playthrough and only changes it when a new run starts.
+            clientSeed = 1 + (int)(rng.NextUInt() % int.MaxValue),
             status = LimtoRunStatus.Explore,
             seq = 1,
             section = 1,
@@ -164,9 +167,12 @@ public sealed class LimtoEngine
             map = map,
         };
         run.visitedRoomIds.Add(map.startRoomId);
-        Reveal(run);
+        // No Reveal at start: the real StartLimtoChess response carries `vision: {rooms: []}`
+        // (172/172 samples) — the client draws the map from `run.map` and gets the first
+        // revealed rooms from the first roll.
         run.sinners = BuildRoster(rng, picked, _tables.Main?.start.sync ?? 1);
-        run.finalBossKey = _tables.DefaultFinalBoss()?.key;
+        // `finalBossKey` is NOT set at start: the real server only sends it once a boss choice
+        // has been made (it is absent from every captured StartLimtoChess state).
         snap.run = run;
         await _store.SaveAsync(snap, ct).ConfigureAwait(false);
 
@@ -188,7 +194,6 @@ public sealed class LimtoEngine
                 return Reply.Fail(LimtoError.InvalidState, "roll limit reached for this section");
 
             var value = DrawDiceValue(run);
-            run.clientSeed = Random.Shared.Next(1, int.MaxValue);
             run.lastRoll = new WireLastRoll
             {
                 value = value,
@@ -196,6 +201,7 @@ public sealed class LimtoEngine
             };
             run.rollCountInSection++;
             run.stats.rollCount++;
+            ApplyRollPenalty(run);
             run.status = LimtoRunStatus.MoveSelect;
             run.seq++;
 
@@ -211,8 +217,6 @@ public sealed class LimtoEngine
                     roomId = id,
                     packs = run.map.Room(id)?.packs.Select(ClonePack).ToList() ?? new List<WireRoomPack>(),
                 }).ToList(),
-                map = Projection.Map(run.map),
-                vision = Projection.Vision(run),
             });
         }, ct).ConfigureAwait(false);
     }
@@ -252,7 +256,6 @@ public sealed class LimtoEngine
                         roomId = room.id,
                         roomType = room.type,
                         eliteEffects = room.eliteEffects,
-                        retryCount = 0,
                     };
                     break;
                 case LimtoRoomType.Rest:
@@ -273,12 +276,7 @@ public sealed class LimtoEngine
             }
 
             Reveal(run);
-            return Reply.Of(new WireMoveResult
-            {
-                state = Projection.State(run),
-                map = Projection.Map(run.map),
-                vision = Projection.Vision(run),
-            });
+            return Reply.Of(new WireMoveResult { state = Projection.State(run) });
         }, ct).ConfigureAwait(false);
     }
 
@@ -297,6 +295,8 @@ public sealed class LimtoEngine
             var roomType = room?.type ?? run.currentBattle.roomType;
 
             ApplyBattleReports(run, req);
+            run.stats.danteAbilityUseCount = (run.stats.danteAbilityUseCount ?? 0)
+                + (req.danteAbilityUsageLogs?.Count ?? 0);
 
             if (!req.isWin || req.isGiveUp)
             {
@@ -309,9 +309,14 @@ public sealed class LimtoEngine
                 {
                     // The client reports its own retry counter; mirror it and stay in battle.
                     run.currentBattle.retryCount = req.retryCount + 1;
+                    run.stats.retryCount = (run.stats.retryCount ?? 0) + 1;
                     run.rerollCountInBattle++;
                     run.seq++;
-                    return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+                    return Reply.Of(new WireEndBattleResult
+                    {
+                        state = Projection.State(run),
+                        abnormalityLogs = req.abnormalityLogs,
+                    });
                 }
                 else
                 {
@@ -320,7 +325,11 @@ public sealed class LimtoEngine
 
                 run.currentBattle = null;
                 run.seq++;
-                return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+                return Reply.Of(new WireEndBattleResult
+                {
+                    state = Projection.State(run),
+                    abnormalityLogs = req.abnormalityLogs,
+                });
             }
 
             switch (roomType)
@@ -338,7 +347,11 @@ public sealed class LimtoEngine
                     run.status = LimtoRunStatus.EndClear;
                     run.currentBattle = null;
                     run.seq++;
-                    return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+                    return Reply.Of(new WireEndBattleResult
+                    {
+                        state = Projection.State(run),
+                        abnormalityLogs = req.abnormalityLogs,
+                    });
                 default:
                     run.normalWinCount++;
                     run.rerollChance++;
@@ -360,7 +373,11 @@ public sealed class LimtoEngine
             }
 
             run.seq++;
-            return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+            return Reply.Of(new WireEndBattleResult
+            {
+                state = Projection.State(run),
+                abnormalityLogs = req.abnormalityLogs,
+            });
         }, ct).ConfigureAwait(false);
     }
 
@@ -390,36 +407,27 @@ public sealed class LimtoEngine
                     if (ApplyRewardOption(run, run.pending.rewardOptions, selected.FirstOrDefault(-1)) is { } restFail)
                         return restFail;
                     FinishChoice(run);
-                    return Reply.Of(new WireChoiceResult
-                    {
-                        state = Projection.State(run),
-                        map = run.map is null ? null : Projection.Map(run.map),
-                        vision = Projection.Vision(run),
-                    });
+                    return ChoiceReply(run);
                 case LimtoChoiceKind.Event:
-                    ApplyEventOption(run, run.pending, selected.FirstOrDefault(-1));
-                    FinishChoice(run);
-                    return Reply.Of(new WireChoiceResult
-                    {
-                        state = Projection.State(run),
-                        map = run.map is null ? null : Projection.Map(run.map),
-                        vision = Projection.Vision(run),
-                    });
+                    return AcceptEvent(run, req, selected.FirstOrDefault(-1));
                 case LimtoChoiceKind.EliteReward:
-                    if (ApplyRewardOption(run, run.pending.rewardOptions, selected.FirstOrDefault(-1)) is { } eliteFail)
+                    if (ApplyEliteReward(run, run.pending, selected.FirstOrDefault(-1), req) is { } eliteFail)
                         return eliteFail;
                     FinishChoice(run);
-                    return Reply.Of(new WireChoiceResult
-                    {
-                        state = Projection.State(run),
-                        map = run.map is null ? null : Projection.Map(run.map),
-                        vision = Projection.Vision(run),
-                    });
+                    return ChoiceReply(run);
                 default:
                     return Reply.Fail(LimtoError.InvalidState, $"unsupported choice kind {kind}");
             }
         }, ct).ConfigureAwait(false);
     }
+
+    private Reply ChoiceReply(RunState run) => Reply.Of(new WireChoiceResult
+    {
+        state = Projection.State(run),
+        map = run.map is null ? null : Projection.Map(run.map),
+        vision = Projection.Vision(run),
+        result = _outcome,
+    });
 
     private Reply AcceptPackOffer(RunState run, List<int> selected)
     {
@@ -436,14 +444,9 @@ public sealed class LimtoEngine
             return Reply.Fail(LimtoError.InvalidState, "offer index out of range");
 
         var chosen = packs[roomIndex];
-        run.pending = BuildPack(run, pending.roomId, chosen);
+        run.pending = BuildPack(run, pending.roomId, chosen, roomIndex);
         run.seq++;
-        return Reply.Of(new WireChoiceResult
-        {
-            state = Projection.State(run),
-            map = run.map is null ? null : Projection.Map(run.map),
-            vision = Projection.Vision(run),
-        });
+        return ChoiceReply(run);
     }
 
     private Reply AcceptPack(RunState run, ReqSelectChoice req)
@@ -465,13 +468,18 @@ public sealed class LimtoEngine
             run.packStats.joinCount++;
         }
 
-        FinishChoice(run);
-        return Reply.Of(new WireChoiceResult
+        // The elite chain: ELITE room -> battle -> PACK_OFFER -> PACK -> ELITE_REWARD -> explore
+        // (verified on 1028 captured transitions). So the elite reward opens *after* the pack.
+        var room = run.map?.Room(pending.roomId);
+        if (room is not null && room.type == LimtoRoomType.Elite)
         {
-            state = Projection.State(run),
-            map = run.map is null ? null : Projection.Map(run.map),
-            vision = Projection.Vision(run),
-        });
+            run.pending = BuildEliteReward(run, room);
+            run.seq++;
+            return ChoiceReply(run);
+        }
+
+        FinishChoice(run);
+        return ChoiceReply(run);
     }
 
     // ── 8. section boss reward ────────────────────────────────────────────────
@@ -487,16 +495,74 @@ public sealed class LimtoEngine
             if (req.optionIndex < 0 || req.optionIndex >= options.Count)
                 return Reply.Fail(LimtoError.InvalidState, $"option {req.optionIndex} out of range");
 
-            ApplyOption(run, options[req.optionIndex], req.targetSinnerIds);
+            var option = options[req.optionIndex];
+            var bossRoomId = run.pending.roomId;
+            ApplyOption(run, option, req.targetSinnerIds);
             run.pending = null;
             run.section = Math.Min(SectionCount, run.section + 1);
             run.sectionSetPoolSection = run.section;
             run.rollCountInSection = 0;
             run.reserveRollUsedInSection = 0;
+            // Penalties are per section: every captured SECTION_BOSS_REWARD state carries an
+            // empty (or absent) `rollPenalties`, never the previous section's list.
+            run.rollPenalties = null;
+
+            // Section-boss rewards that carry a `pack` open a PACK choice next (1116/1116
+            // captured transitions land on `PACK`, status 4); the run only returns to EXPLORE
+            // after that pack is resolved.
+            if (option.pack is { } packSpec)
+            {
+                var chosen = PickPackForReward(run, packSpec, req.packSinnerId);
+                run.status = LimtoRunStatus.Choice;
+                run.pending = BuildPack(run, bossRoomId, chosen, 0);
+                run.seq++;
+                return Reply.Of(new WireOutcomeResult
+                {
+                    state = Projection.State(run),
+                    result = _outcome,
+                });
+            }
+
             run.status = LimtoRunStatus.Explore;
             run.seq++;
-            return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+            return Reply.Of(new WireOutcomeResult
+            {
+                state = Projection.State(run),
+                result = _outcome,
+            });
         }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Builds the room-pack a section-boss reward option points at: a pack whose
+    /// grade falls inside the option's [minGrade,maxGrade] range, drawn from the catalog.</summary>
+    private WireRoomPack PickPackForReward(RunState run, WireRewardPack spec, int? packSinnerId)
+    {
+        var defs = _tables.Catalog?.packDefinitionList ?? new List<PackDefinitionRow>();
+        var candidates = defs
+            .Where(d => d.gradeList.Any(g => g.grade >= spec.minGrade && g.grade <= spec.maxGrade))
+            .ToList();
+        if (candidates.Count == 0) candidates = defs;
+
+        var def = candidates.Count > 0 ? run.Rng.Pick(candidates) : null;
+        var grade = def is null
+            ? spec.minGrade
+            : def.gradeList
+                .Select(g => g.grade)
+                .Where(g => g >= spec.minGrade && g <= spec.maxGrade)
+                .DefaultIfEmpty(spec.minGrade)
+                .Max();
+
+        var (cards, keep, egoCards, egoKeep) = _tables.PackMix(run.Rng, run.section, false);
+        _ = packSinnerId;
+        return new WireRoomPack
+        {
+            packId = def?.id ?? 101,
+            grade = grade,
+            personalityCards = cards,
+            personalityKeep = keep,
+            egoCards = egoCards,
+            egoKeep = egoKeep,
+        };
     }
 
     // ── 9. temptation ─────────────────────────────────────────────────────────
@@ -520,11 +586,10 @@ public sealed class LimtoEngine
             run.temptation = null;
             run.status = LimtoRunStatus.Explore;
             run.seq++;
-            return Reply.Of(new WireChoiceResult
+            return Reply.Of(new WireOutcomeResult
             {
                 state = Projection.State(run),
-                map = run.map is null ? null : Projection.Map(run.map),
-                vision = Projection.Vision(run),
+                result = _outcome,
             });
         }, ct).ConfigureAwait(false);
     }
@@ -541,10 +606,29 @@ public sealed class LimtoEngine
 
             var gain = Math.Max(1, _tables.Main?.universalShard.gainPerShard ?? 1);
             run.universalShard -= 1;
+            var before = sinner.sync;
             sinner.shard += gain;
             run.packStats.universalShardGained++;
+
+            // A universal shard converts into sync once enough shards are banked:
+            // `FragmentCostBySync` = [2,3,3] shards for sync +1,+2,+3.
+            var cost = _tables.ShardCostForSync(sinner.sync, _tables.Dials.Scenario.FragmentCostBySync);
+            if (cost > 0 && sinner.shard >= cost)
+            {
+                sinner.shard -= cost;
+                sinner.sync = Math.Clamp(sinner.sync + 1, 0, _tables.Dials.Scenario.MaxSync);
+                _outcome.syncUps.Add(new WireSyncUpRecord
+                {
+                    sinnerId = sinner.sinnerId, fromSync = before, toSync = sinner.sync,
+                });
+            }
+
             run.seq++;
-            return Reply.Of(new WireEndBattleResult { state = Projection.State(run) });
+            return Reply.Of(new WireOutcomeResult
+            {
+                state = Projection.State(run),
+                result = _outcome,
+            });
         }, ct).ConfigureAwait(false);
     }
 
@@ -632,7 +716,7 @@ public sealed class LimtoEngine
             completionStage = Math.Min(run.section, SectionCount),
             completionMaxSyncSinnerIds = run.sinners.Where(s => s.sync >= 4).Select(s => s.sinnerId).ToList(),
             completionEgoCompleteSinnerIds = run.sinners
-                .Where(s => s.personalityId != 0 && s.egos.Count > 0).Select(s => s.sinnerId).ToList(),
+                .Where(s => s.personalityId != 0 && s.egos is { Count: > 0 }).Select(s => s.sinnerId).ToList(),
             completionSingleKeyword = null,
             completionSingleKeywordCount = 0,
             packStats = run.packStats,
@@ -653,14 +737,21 @@ public sealed class LimtoEngine
 
         var rewards = RewardsFor(run);
         var passExp = PassExp(run, rewards.Count);
-        var reached = run.status == LimtoRunStatus.EndClear ? SectionCount + 1 : run.section;
+        var reached = run.status == LimtoRunStatus.EndClear
+            ? SectionCount
+            : Math.Clamp(run.section, 1, SectionCount);
 
         snap.record.playCount++;
         if (run.status == LimtoRunStatus.EndClear) snap.record.clearCount++;
-        snap.record.bestSection = Math.Max(snap.record.bestSection,
-            run.status == LimtoRunStatus.EndClear ? SectionCount : run.section);
-        snap.record.autoSelectBonusCount += 1;
-        snap.record.autoSelectChanceLeft += 1;
+        snap.record.bestSection = Math.Max(snap.record.bestSection, reached);
+
+        // `autoSelectBonusCount` is recomputed per run from progress, not accumulated:
+        // the corpus shows 1 / 2 / 3 for runs that reached section 1 / 2 / 5.
+        var clearedSegments = Math.Clamp(run.bossWinCount, 0, SectionCount);
+        snap.record.autoSelectBonusCount = Math.Min(
+            Math.Max(0, _tables.Dials.Scenario.AutoFormationBonusMax), 1 + clearedSegments);
+        snap.record.autoSelectChanceLeft =
+            Math.Max(0, _tables.Dials.Scenario.AutoFormationRollsPerDay) + snap.record.autoSelectBonusCount;
         snap.run = null;
 
         await _rewards.GrantAsync(rewards, ct).ConfigureAwait(false);
@@ -687,6 +778,7 @@ public sealed class LimtoEngine
         if (runningId != 0 && snap.run.runningId != 0 && runningId != snap.run.runningId)
             return Reply.Fail(LimtoError.NoRun, $"runningId {runningId} does not match");
         if (seq != snap.run.seq) return Reply.Fail(LimtoError.SeqMismatch, "seq mismatch");
+        _outcome = new WireChoiceOutcome();
         var reply = body(snap.run);
         if (!reply.Ok) return reply; // nothing persisted: the request is a no-op
 
@@ -694,6 +786,10 @@ public sealed class LimtoEngine
         await _store.SaveAsync(snap, ct).ConfigureAwait(false);
         return reply;
     }
+
+    /// <summary>Outcome ledger for the current request; every roster mutation appends here so
+    /// the response can carry the same `result` block the official server sends.</summary>
+    private WireChoiceOutcome _outcome = new();
 
     private void RolloverDay(StoreSnapshot snap)
     {
@@ -759,23 +855,16 @@ public sealed class LimtoEngine
         var order = 1;
         foreach (var sinnerId in sinnerIds)
         {
-            var slot = new WireSinnerSlot
+            // No `egos` at start: the official wire sends no egos key for a sinner who owns
+            // none, and a run begins with none equipped.
+            sinners.Add(new WireSinnerSlot
             {
                 sinnerId = sinnerId,
                 personalityId = bySinner.TryGetValue(sinnerId, out var pid) ? pid : 0,
                 sync = bySinner.ContainsKey(sinnerId) ? sync : 0,
                 mp = 0,
                 order = bySinner.ContainsKey(sinnerId) ? order++ : 0,
-            };
-            if (slot.personalityId != 0)
-            {
-                slot.egos.Add(new WireEgoSlot
-                {
-                    egoId = 20000 + sinnerId * 100 + 1,
-                    level = 3,
-                });
-            }
-            sinners.Add(slot);
+            });
         }
         return sinners;
     }
@@ -813,20 +902,43 @@ public sealed class LimtoEngine
     // ── dice / reachability ───────────────────────────────────────────────────
 
     /// <summary>
-    /// Draws one die face.
-    ///
-    /// NOTE the honest gap recorded in docs/DRIFT.md: `dice.faces` = [1,1,2,2,2,3,3,3] implies
-    /// 37.5/37.5/25 but the corpus (n=9350) shows 25.2/37.9/36.9. Until that is explained the
-    /// table is authoritative and the divergence is documented rather than papered over.
+    /// Draws one die value. The sheet's `faces` drive the weights through <see cref="DiceLaw"/>,
+    /// which mirrors them across the value axis to match the corpus (evidence and chi-square
+    /// numbers in docs/DRIFT.md D-1).
     /// </summary>
-    private int DrawDiceValue(RunState run)
+    private int DrawDiceValue(RunState run) => DiceLaw.Draw(run.Rng, _tables.Main?.dice.faces);
+
+    /// <summary>
+    /// `图式歪曲` — the extra-roll penalty. `LimtoMapLogic.FreeRollsPerSegment = 5` free rolls
+    /// per section (a spent reserve roll does not count), then every further roll appends one
+    /// entry to `state.rollPenalties`. Confirmed independently by the corpus: every append
+    /// happens on the 6th-or-later roll of its section counted this way.
+    /// </summary>
+    private void ApplyRollPenalty(RunState run)
     {
-        var faces = _tables.Main?.dice.faces;
-        if (faces is { Count: > 0 })
+        var free = Math.Max(1, _tables.Dials.Roll.FreeRollsPerSegment);
+        var used = run.rollCountInSection - run.reserveRollUsedInSection;
+        if (used <= free) return;
+
+        var table = _tables.Main?.rollPenaltyList;
+        if (table is not { Count: > 0 }) return;
+
+        var bucket = table.FirstOrDefault(r => r.segment == run.section)
+                     ?? table[Math.Clamp(run.section - 1, 0, table.Count - 1)];
+
+        var taken = run.rollPenalties ??= new List<WireRollPenalty>();
+        var pool = bucket.pool;
+        if (_tables.Dials.Roll.RollPenaltyPoolNoRepeat && pool.Count > 1)
         {
-            return faces[run.Rng.NextInt(faces.Count)];
+            var unused = pool
+                .Where(p => !taken.Any(t => t.section == run.section && t.id == p.id))
+                .ToList();
+            if (unused.Count > 0) pool = unused;
         }
-        return 1 + run.Rng.NextInt(3);
+
+        var pick = run.Rng.Pick(pool);
+        var value = pick.min == pick.max ? pick.min : run.Rng.NextInt(pick.min, pick.max + 1);
+        taken.Add(new WireRollPenalty { id = pick.id, section = run.section, value = value });
     }
 
     private static List<int> Reachable(RunState run, int value)
@@ -867,18 +979,19 @@ public sealed class LimtoEngine
         if (packs.Count == 0)
         {
             var grade = room.packGrade ?? 1;
-            packs = Enumerable.Range(0, Calibration.RoomPackCount)
+            var (cards, keep, egoCards, egoKeep) = _tables.PackMix(run.Rng, room.section, false);
+            packs = Enumerable.Range(0, _tables.Dials.Scenario.RoomPackListSize)
                 .Select(_ => new WireRoomPack
                 {
-                    packId = 101, grade = grade, personalityCards = 3, personalityKeep = 1,
-                    egoCards = 2, egoKeep = 1,
+                    packId = 101, grade = grade, personalityCards = cards, personalityKeep = keep,
+                    egoCards = egoCards, egoKeep = egoKeep,
                 }).ToList();
         }
 
         var offers = new List<int>();
         var pool = Enumerable.Range(0, packs.Count).ToList();
         run.Rng.Shuffle(pool);
-        offers.AddRange(pool.Take(Math.Min(Calibration.OfferCount, pool.Count)));
+        offers.AddRange(pool.Take(Math.Min(_tables.Dials.Scenario.PackChoiceCount, pool.Count)));
 
         return new WirePendingChoice
         {
@@ -891,7 +1004,7 @@ public sealed class LimtoEngine
         };
     }
 
-    private WirePendingChoice BuildPack(RunState run, int roomId, WireRoomPack chosen)
+    private WirePendingChoice BuildPack(RunState run, int roomId, WireRoomPack chosen, int packIndex)
     {
         var cards = new List<WirePackCard>();
         for (var i = 0; i < chosen.personalityCards; i++)
@@ -909,8 +1022,15 @@ public sealed class LimtoEngine
             egoSelectCount = chosen.egoKeep,
             packLabel = new WirePackLabel { packId = chosen.packId, grade = chosen.grade },
             cards = cards,
-            packDraw = chosen,
-            cardSlotRerollCost = 1,
+            packDraw = new WirePackDraw
+            {
+                packIndex = packIndex,
+                personalityCards = chosen.personalityCards,
+                personalityKeep = chosen.personalityKeep,
+                egoCards = chosen.egoCards,
+                egoKeep = chosen.egoKeep,
+            },
+            cardSlotRerollCost = _tables.Dials.Pack.SwapCostBase,
             cardSlots = slots,
         };
 
@@ -918,10 +1038,57 @@ public sealed class LimtoEngine
             c.cardType == LimtoCardType.Ego ? "EGO" : "LABEL";
     }
 
+    /// <summary>
+    /// `ELITE_REWARD`: CHANGE_PERSONALITY (with `EliteSwapChoices` candidate cards),
+    /// NEW_PERSONALITY (one card), SHARD (`EliteFragmentAmount`), SKIP. The captured shapes
+    /// are exactly this list, in this order.
+    /// </summary>
+    private WirePendingChoice BuildEliteReward(RunState run, RunRoom room)
+    {
+        var dials = _tables.Dials.Reward;
+        var options = new List<WireRewardOption>();
+        foreach (var row in _tables.Main?.eliteRewardOptionList ?? new List<RewardOptionRow>())
+        {
+            var option = new WireRewardOption { type = row.type, targetCount = row.targetCount };
+            switch (row.type)
+            {
+                case LimtoRewardOptionType.ChangePersonality:
+                    option.cards = DrawCards(run, Math.Max(1, dials.EliteSwapChoices));
+                    break;
+                case LimtoRewardOptionType.NewPersonality:
+                    option.cards = DrawCards(run, 1);
+                    break;
+                case LimtoRewardOptionType.Shard:
+                    option.targetCount ??= 1;
+                    option.amount = Math.Max(1, dials.EliteFragmentAmount);
+                    break;
+            }
+            options.Add(option);
+        }
+        if (options.Count == 0) options.Add(new WireRewardOption { type = LimtoRewardOptionType.Skip });
+
+        return new WirePendingChoice
+        {
+            kind = LimtoChoiceKind.EliteReward,
+            roomId = room.id,
+            selectCount = 1,
+            rewardOptions = options,
+        };
+    }
+
+    private List<WirePackCard> DrawCards(RunState run, int count)
+    {
+        var cards = new List<WirePackCard>();
+        for (var i = 0; i < count; i++)
+            cards.Add(DrawCard(run, 101, LimtoCardType.Personality, null));
+        return cards;
+    }
+
     private WirePendingChoice BuildRest(RunState run, RunRoom room)
     {
+        var dials = _tables.Dials;
         var options = (_tables.Main?.restOptionList ?? new List<RewardOptionRow>())
-            .Select(ToOption).ToList();
+            .Select(r => ToOption(r, dials)).ToList();
         if (options.Count == 0)
             options.Add(new WireRewardOption { type = LimtoRewardOptionType.Skip });
         return new WirePendingChoice
@@ -933,11 +1100,19 @@ public sealed class LimtoEngine
         };
     }
 
+    /// <summary>
+    /// EVENT. Stage 1 offers the row's options plus a trailing skip (the wire shows 3 options
+    /// for two-option rows and 5 for the five-option boss rows). Picking an option that needs
+    /// a target opens stage 2 (`eventPick`): the 5 kinds observed in the corpus are SINNER,
+    /// SWAP, KEYWORD, EGO and PERSONALITY.
+    /// </summary>
     private WirePendingChoice BuildEvent(RunState run, RunRoom room)
     {
         var section = room.section;
         var pool = (_tables.Main?.eventList ?? new List<EventRow>())
             .Where(e => e.minSection <= section && section <= e.maxSection)
+            .Where(e => !_tables.Dials.Events.SkipSameBoss
+                        || !string.Equals(e.kind, "boss", StringComparison.OrdinalIgnoreCase))
             .ToList();
         var row = pool.Count > 0 ? run.Rng.Pick(pool) : null;
 
@@ -950,6 +1125,9 @@ public sealed class LimtoEngine
                 if (opt.hardshipTier is { } tier) view.hardship = MakeHardship(section, tier);
                 options.Add(view);
             }
+            // A trailing empty option is the skip; boss rows have no skip.
+            if (!string.Equals(row.kind, "boss", StringComparison.OrdinalIgnoreCase))
+                options.Add(new WireEventOptionView());
         }
         if (options.Count == 0) options.Add(new WireEventOptionView());
 
@@ -967,7 +1145,16 @@ public sealed class LimtoEngine
     {
         var row = _tables.SectionBossReward(run.section);
         row ??= _tables.Main?.sectionBossRewardList.LastOrDefault();
-        var options = row?.optionList.Select(ToOption).ToList() ?? new List<WireRewardOption>();
+
+        // Only the options that carry a `pack` are offered: each one resolves into a PACK
+        // choice, and that is what the wire shows — exactly 2 options per reward
+        // (2232 option objects over 1116 captured SECTION_BOSS_REWARD states), both with a
+        // `pack`, never GIFT_ENHANCE / UNIVERSAL_SHARD (gifts are disabled in the dials).
+        var rows = row?.optionList.Where(o => o.pack is not null).ToList()
+                   ?? new List<RewardOptionRow>();
+        if (rows.Count == 0) rows = row?.optionList ?? new List<RewardOptionRow>();
+
+        var options = rows.Select(r => ToOption(r, _tables.Dials)).ToList();
         if (options.Count == 0)
             options.Add(new WireRewardOption { type = LimtoRewardOptionType.Skip });
 
@@ -1013,12 +1200,29 @@ public sealed class LimtoEngine
         };
     }
 
-    private static WireRewardOption ToOption(RewardOptionRow row) => new()
+    /// <summary>
+    /// Fills the amounts the wire always carries but the reward-option table mostly omits:
+    /// REST REROLL_CHANCE = `RestRerollBonus` (2) and FREE_ROLL = `RestFreeRolls` (1),
+    /// section-boss REROLL_CHANCE = `BossRerollAmount` (3), SYNC_UP = 1 with
+    /// `SmallSyncCap`/`GenericMaxTargetSync` as `maxTargetSync`. All observed verbatim.
+    /// </summary>
+    private static WireRewardOption ToOption(RewardOptionRow row, Static.DialsBundle dials) => new()
     {
         type = row.type,
         targetCount = row.targetCount,
-        amount = row.amount,
-        maxTargetSync = row.maxTargetSync,
+        amount = row.amount ?? row.type switch
+        {
+            LimtoRewardOptionType.RerollChance => dials.Reward.BossRerollAmount,
+            LimtoRewardOptionType.FreeRoll => dials.Reward.RestFreeRolls,
+            LimtoRewardOptionType.SyncUp => 1,
+            LimtoRewardOptionType.UniversalShard => 1,
+            LimtoRewardOptionType.Shard => Math.Max(1, dials.Reward.EliteFragmentAmount),
+            LimtoRewardOptionType.GiftEnhance => 1,
+            _ => null,
+        },
+        maxTargetSync = row.maxTargetSync ?? (row.type == LimtoRewardOptionType.SyncUp
+            ? dials.Scenario.MaxSync
+            : null),
         pack = row.pack,
     };
 
@@ -1106,8 +1310,8 @@ public sealed class LimtoEngine
         });
         slot.personalityId = card.id;
         slot.sync = Math.Clamp(card.sync ?? 1, 1, MaxSync);
-        if (slot.egos.Count == 0)
-            slot.egos.Add(new WireEgoSlot { egoId = 20000 + slot.sinnerId * 100 + 1, level = 3 });
+        if (slot.egos is not { Count: > 0 })
+            slot.egos = new List<WireEgoSlot> { new() { egoId = 20000 + slot.sinnerId * 100 + 1, level = 3 } };
         if (slot.order == 0)
             slot.order = run.sinners.Count(s => s.order > 0) + 1;
     }
@@ -1123,8 +1327,8 @@ public sealed class LimtoEngine
         var sinnerId = card.sinnerId ?? SinnerOf(card.id);
         var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId);
         if (slot is null) return;
-        if (slot.egos.Any(e => e.egoId == card.id)) return;
-        slot.egos.Add(new WireEgoSlot { egoId = card.id, level = _unownedLevel });
+        if (slot.egos is { } owned && owned.Any(e => e.egoId == card.id)) return;
+        (slot.egos ??= new List<WireEgoSlot>()).Add(new WireEgoSlot { egoId = card.id, level = _unownedLevel });
     }
 
     private static int _unownedLevel = 1;
@@ -1139,6 +1343,11 @@ public sealed class LimtoEngine
         return null;
     }
 
+    /// <summary>
+    /// Applies one reward option and records what it did in the response's `result` block.
+    /// CHANGE_PERSONALITY / NEW_PERSONALITY carry their candidate cards on the option itself
+    /// (elite reward) and are resolved by `cardIndex` in <see cref="ApplyEliteReward"/>.
+    /// </summary>
     private void ApplyOption(RunState run, WireRewardOption option, List<int>? targets)
     {
         var amount = option.amount ?? 1;
@@ -1164,46 +1373,314 @@ public sealed class LimtoEngine
                 foreach (var sinnerId in targets ?? new List<int>())
                 {
                     var sinner = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId);
-                    if (sinner is not null) sinner.shard += amount;
+                    if (sinner is null) continue;
+                    sinner.shard += amount;
+                    _outcome.shardSyncUps.Add(new WireShardSyncUp
+                    {
+                        sinnerId = sinner.sinnerId, count = amount, universalShard = run.universalShard,
+                    });
                 }
                 break;
             case LimtoRewardOptionType.GiftEnhance:
                 if (run.gifts.Count > 0) run.gifts[0].enhance += amount;
                 break;
             default:
-                // SKIP / CHANGE_PERSONALITY / NEW_PERSONALITY carry a pack; resolving the pack
-                // pick needs the client's card choice, which these endpoints don't carry, so
-                // the run simply continues. Recorded in docs/DRIFT.md.
+                // SKIP: nothing to apply.
                 break;
         }
     }
 
-    private static void SyncUp(RunState run, List<int>? targets, int amount)
+    /// <summary>
+    /// ELITE_REWARD: CHANGE_PERSONALITY swaps the roster slot for the chosen candidate,
+    /// NEW_PERSONALITY recruits it, SHARD banks fragments, SKIP does nothing. The candidate
+    /// cards travel on the option, so `cardIndex` is enough to resolve the pick.
+    /// </summary>
+    private Reply? ApplyEliteReward(RunState run, WirePendingChoice pending, int optionIndex,
+        ReqSelectChoice req)
     {
+        var options = pending.rewardOptions ?? new List<WireRewardOption>();
+        if (optionIndex < 0 || optionIndex >= options.Count)
+            return Reply.Fail(LimtoError.InvalidState, $"option {optionIndex} out of range");
+
+        var option = options[optionIndex];
+        switch (option.type)
+        {
+            case LimtoRewardOptionType.ChangePersonality:
+            case LimtoRewardOptionType.NewPersonality:
+            {
+                var cards = option.cards ?? new List<WirePackCard>();
+                if (cards.Count == 0) return null;
+                var pick = Math.Clamp(req.cardIndex ?? 0, 0, cards.Count - 1);
+                TakePersonality(run, cards[pick], req.rosterDropSinnerIds);
+                run.packStats.replaceCount++;
+                _outcome.cards.Add(new WireOutcomeCard
+                {
+                    cardType = cards[pick].cardType,
+                    id = cards[pick].id,
+                    sinnerId = cards[pick].sinnerId,
+                    sync = cards[pick].sync,
+                    outcome = option.type == LimtoRewardOptionType.ChangePersonality
+                        ? "CHANGE" : "NEW",
+                    refundShard = 0,
+                });
+                break;
+            }
+            case LimtoRewardOptionType.Shard:
+                ApplyOption(run, option, req.targetSinnerIds);
+                break;
+            default:
+                ApplyOption(run, option, req.targetSinnerIds);
+                break;
+        }
+        return null;
+    }
+
+    private void SyncUp(RunState run, List<int>? targets, int amount)
+    {
+        var cap = Math.Max(1, _tables.Dials.Scenario.MaxSync);
         var pool = targets is { Count: > 0 }
             ? run.sinners.Where(s => targets.Contains(s.sinnerId))
             : run.sinners.Where(s => s.personalityId != 0);
         foreach (var sinner in pool)
-            sinner.sync = Math.Clamp(sinner.sync + amount, 0, MaxSync);
+        {
+            var before = sinner.sync;
+            sinner.sync = Math.Clamp(sinner.sync + amount, 0, cap);
+            if (sinner.sync != before)
+                _outcome.syncUps.Add(new WireSyncUpRecord
+                {
+                    sinnerId = sinner.sinnerId, fromSync = before, toSync = sinner.sync,
+                });
+        }
     }
 
-    private void ApplyEventOption(RunState run, WirePendingChoice pending, int index)
+    /// <summary>
+    /// EVENT handling, both stages.
+    ///
+    /// Stage 1: choosing an option banks its hardship (the `TwoAxis` model gives every option
+    /// `{axis: hp|dmg, percent}`). If the row's option has a target-pick effect, stage 2 opens
+    /// as another EVENT pending carrying `eventPick` with the candidate list — the corpus
+    /// shows SINNER / SWAP / KEYWORD / EGO / PERSONALITY. Otherwise the choice resolves here.
+    ///
+    /// The trailing empty option is the skip: it draws a `skipPenaltyList` row.
+    /// </summary>
+    private Reply AcceptEvent(RunState run, ReqSelectChoice req, int optionIndex)
     {
+        var pending = run.pending!;
         var options = pending.eventOptions ?? new List<WireEventOptionView>();
-        if (index < 0 || index >= options.Count) return;
-        var option = options[index];
-        if (option.hardship is { } hardship)
+        if (optionIndex < 0 || optionIndex >= options.Count)
+            return Reply.Fail(LimtoError.InvalidState, $"option {optionIndex} out of range");
+
+        // Stage 2: the pending already carries the pick from stage 1.
+        if (pending.eventPick is { } pick)
+        {
+            ApplyEventPick(run, pending, pick, req.selectedIndexes ?? new List<int>());
+            FinishChoice(run);
+            return ChoiceReply(run);
+        }
+
+        var option = options[optionIndex];
+        var row = FindEventRow(pending.eventId);
+        var chosen = row is not null && optionIndex < row.optionList.Count
+            ? row.optionList[optionIndex]
+            : null;
+
+        if (option.hardship is { } hardship && chosen is not null)
         {
             run.hardships.Add(new WireHardship
             {
                 eventId = pending.eventId ?? 0, axis = hardship.axis, percent = hardship.percent,
             });
-            run.choicePenalties ??= new List<WireChoicePenalty>();
-            run.choicePenalties.Add(new WireChoicePenalty
+        }
+        else if (chosen is null)
+        {
+            // Skip option: `skipPenaltyList` is a weighted random drawback.
+            ApplySkipPenalty(run);
+            FinishChoice(run);
+            return ChoiceReply(run);
+        }
+
+        var spec = chosen is null ? null : EventPickFor(run, chosen, optionIndex);
+        if (spec is not null)
+        {
+            pending.eventOptions = options;
+            pending.eventPick = spec;
+            run.seq++;
+            return ChoiceReply(run);
+        }
+
+        if (chosen is not null) ApplyEventEffect(run, chosen);
+        FinishChoice(run);
+        return ChoiceReply(run);
+    }
+
+    private EventRow? FindEventRow(int? eventId) =>
+        eventId is { } id
+            ? (_tables.Main?.eventList ?? new List<EventRow>()).FirstOrDefault(e => e.id == id)
+            : null;
+
+    /// <summary>Maps an event option's `effect` onto the pick kind the client renders.</summary>
+    private WireEventPick? EventPickFor(RunState run, EventOptionRow option, int optionIndex)
+    {
+        var effect = option.effect ?? "";
+        var isPick = effect.Contains("Pick", StringComparison.Ordinal)
+                     || effect.Contains("Keyword", StringComparison.Ordinal);
+        if (!isPick) return null;
+
+        var (kind, count) = effect switch
+        {
+            var e when e.Contains("Keyword", StringComparison.Ordinal) => ("KEYWORD", 1),
+            var e when e.StartsWith("Ego", StringComparison.Ordinal) => ("EGO", option.count ?? 1),
+            var e when e.Contains("Swap", StringComparison.Ordinal) => ("SWAP", option.count ?? 1),
+            var e when e.StartsWith("Recruit", StringComparison.Ordinal) => ("SINNER", option.count ?? 1),
+            var e when e.StartsWith("SyncUp", StringComparison.Ordinal) => ("PERSONALITY", option.count ?? 1),
+            var e when e.Contains("Affiliation", StringComparison.Ordinal) => ("SINNER", option.count ?? 1),
+            _ => ("SINNER", option.count ?? 1),
+        };
+
+        var candidates = Math.Max(1, (int)(option.candidates ?? count));
+        var pick = new WireEventPick { kind = kind, optionIndex = optionIndex, ids = new List<int>() };
+
+        switch (kind)
+        {
+            case "KEYWORD":
+                // The keyword pool is the catalog's own keyword set; ties follow the dial order.
+                pick.keys = KeywordPool(run).Take(candidates).ToList();
+                break;
+            case "SINNER":
+                pick.ids = run.sinners.Where(s => s.personalityId != 0)
+                    .Select(s => s.personalityId).Take(candidates).ToList();
+                break;
+            case "SWAP":
             {
-                eventId = pending.eventId ?? 0, kind = hardship.axis ?? "hp",
-                amount = (int)(hardship.percent ?? 0), isConsumed = true,
-            });
+                var drawn = DrawCards(run, candidates);
+                pick.ids = drawn.Select(c => c.id).ToList();
+                break;
+            }
+            case "EGO":
+            {
+                var egos = _tables.Catalog?.egoIds ?? new List<int>();
+                pick.ids = egos.Take(Math.Max(1, candidates)).ToList();
+                break;
+            }
+            default:
+                pick.ids = run.sinners.Where(s => s.personalityId != 0)
+                    .Select(s => s.personalityId).Take(candidates).ToList();
+                break;
+        }
+        return pick;
+    }
+
+    private List<string> KeywordPool(RunState run)
+    {
+        var order = _tables.Dials.Reward.KeywordPoolTieOrder;
+        if (order is { Count: > 0 }) return new List<string>(order);
+        return (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
+            .SelectMany(p => p.keywords)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private void ApplyEventPick(RunState run, WirePendingChoice pending, WireEventPick pick,
+        List<int> selected)
+    {
+        if (selected.Count == 0 && pick.ids is { Count: > 0 } && pick.kind is "SINNER" or "PERSONALITY")
+            selected = new List<int> { 0 };
+        foreach (var idx in selected)
+        {
+            switch (pick.kind)
+            {
+                case "SWAP":
+                {
+                    var ids = pick.ids;
+                    if (ids is null || idx < 0 || idx >= ids.Count) continue;
+                    var card = new WirePackCard
+                    {
+                        cardType = LimtoCardType.Personality, id = ids[idx], sinnerId = SinnerOf(ids[idx]),
+                        sync = 1,
+                    };
+                    TakePersonality(run, card, null);
+                    break;
+                }
+                case "PERSONALITY":
+                case "SINNER":
+                {
+                    var ids = pick.ids;
+                    if (ids is null || idx < 0 || idx >= ids.Count) continue;
+                    var sinner = run.sinners.FirstOrDefault(s => s.personalityId == ids[idx]);
+                    if (sinner is null) continue;
+                    var before = sinner.sync;
+                    sinner.sync = Math.Clamp(sinner.sync + _tables.Dials.Scenario.GenericSyncAmount,
+                        0, Math.Max(1, _tables.Dials.Scenario.MaxSync));
+                    _outcome.syncUps.Add(new WireSyncUpRecord
+                    {
+                        sinnerId = sinner.sinnerId, fromSync = before, toSync = sinner.sync,
+                    });
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        pending.eventPick = null;
+    }
+
+    /// <summary>Positive side of an event option that needs no target pick.</summary>
+    private void ApplyEventEffect(RunState run, EventOptionRow option)
+    {
+        var effect = option.effect ?? "";
+        if (effect.Contains("RerollToGeneric", StringComparison.Ordinal))
+        {
+            var ratio = Math.Max(1, _tables.Dials.Events.RerollToGenericRatio);
+            run.universalShard += Math.Max(0, run.rerollChance / ratio);
+            return;
+        }
+        if (effect.Contains("Pack", StringComparison.Ordinal))
+        {
+            // PACK_GRADE_OPEN / PACK_RANDOM / PACK_KEYWORD resolve into a PACK choice; the
+            // caller opens it through the normal pack path.
+            return;
+        }
+        if (effect.StartsWith("SyncUpRandom", StringComparison.Ordinal))
+        {
+            var pool = run.sinners.Where(s => s.personalityId != 0).ToList();
+            if (pool.Count == 0) return;
+            var target = run.Rng.Pick(pool);
+            SyncUp(run, new List<int> { target.sinnerId }, option.count ?? 1);
+        }
+    }
+
+    private void ApplySkipPenalty(RunState run)
+    {
+        var rows = _tables.Main?.skipPenaltyList;
+        if (rows is not { Count: > 0 }) return;
+        var idx = run.Rng.WeightedIndex(rows.Select(r => Math.Max(0, r.weight)).ToList());
+        if (idx < 0) return;
+        var row = rows[idx];
+        switch (row.kind)
+        {
+            case "MentalAll":
+                foreach (var sinner in run.sinners.Where(s => s.personalityId != 0))
+                    sinner.mp = ClampMp(sinner.mp - row.amount);
+                break;
+            case "MentalRandom":
+            {
+                var pool = run.sinners.Where(s => s.personalityId != 0).ToList();
+                if (pool.Count == 0) break;
+                for (var i = 0; i < Math.Max(1, row.count); i++)
+                {
+                    var target = run.Rng.Pick(pool);
+                    target.mp = ClampMp(target.mp - row.amount);
+                }
+                break;
+            }
+            case "FragmentGeneric":
+                run.universalShard = Math.Max(0, run.universalShard - row.amount);
+                break;
+            // Hp*/Attack*/Clash* penalties target battle stats this server does not track;
+            // the client applies them from `baseline` data. Recorded in docs/DRIFT.md.
+            default:
+                break;
         }
     }
 
@@ -1239,17 +1716,32 @@ public sealed class LimtoEngine
 
     // ── rewards ───────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// The run's payout. Solved from 479 captured acquires: the list is a single
+    /// `ITEM 20051` whose `num` equals `passExp.acquiredExp` (checked across every section),
+    /// and it is omitted entirely when that is 0. A first final clear additionally appends
+    /// `sectionClearRewardList` (the `USERBANNER_RECORD` row) — the table is explicit about
+    /// it even though the corpus (all second-plus clears) never shows one.
+    /// </summary>
     private List<WireElement> RewardsFor(RunState run)
     {
-        var reached = run.status == LimtoRunStatus.EndClear ? SectionCount : Math.Max(1, run.section);
         var rewards = new List<WireElement>();
-        foreach (var row in _tables.Main?.sectionClearRewardList ?? new List<SectionClearRewardRow>())
+        if (PassExp(run, 0).acquiredExp > 0)
+            rewards.Add(new WireElement { type = "ITEM", id = RewardItemId, num = PassExp(run, 0).acquiredExp });
+
+        if (run.status == LimtoRunStatus.EndClear)
         {
-            if (row.section > reached) continue;
-            rewards.AddRange(row.rewardList.Select(CloneElement));
+            foreach (var row in _tables.Main?.sectionClearRewardList ?? new List<SectionClearRewardRow>())
+            {
+                if (row.section > SectionCount) continue;
+                rewards.AddRange(row.rewardList.Select(CloneElement));
+            }
         }
         return rewards;
     }
+
+    /// <summary>`20051` — the id every captured Limto payout uses (479/479).</summary>
+    private const int RewardItemId = 20051;
 
     private static WireElement CloneElement(WireElement e) => new()
     {
@@ -1257,10 +1749,17 @@ public sealed class LimtoEngine
         tags = e.tags is null ? null : new List<string>(e.tags),
     };
 
+    /// <summary>
+    /// `passExp`, solved from the corpus (docs/DRIFT.md): `battleExp = 2·normal + 5·elite +
+    /// 10·boss`, `bonusExp = ceil(battleExp · 2/5)`, `acquired = battle + bonus`. This
+    /// reproduces every dominant (battle, bonus) pair in every section exactly; the residual
+    /// ±1..3 on ~8% of samples is unmodelled (likely retried battles) — see DRIFT D-12.
+    /// </summary>
     private WirePassExp PassExp(RunState run, int rewardCount)
     {
-        var battleExp = 3 * run.normalWinCount + 5 * run.eliteWinCount + 8 * run.bossWinCount;
-        var bonusExp = 5 * Math.Max(1, run.section);
+        _ = rewardCount;
+        var battleExp = 2 * run.normalWinCount + 5 * run.eliteWinCount + 10 * run.bossWinCount;
+        var bonusExp = (int)Math.Ceiling(battleExp * 2.0 / 5.0);
         var acquired = battleExp + bonusExp;
         return new WirePassExp
         {

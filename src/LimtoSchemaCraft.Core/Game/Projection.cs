@@ -19,9 +19,6 @@ public static class Projection
             type = r.type,
             enemySetId = r.enemySetId,
             packGrade = r.packGrade,
-            bonus = r.bonus,
-            eliteEffects = r.eliteEffects,
-            eventStage = r.eventStage,
         }).ToList(),
         links = map.links.Select(l => new WireRoomLink { a = l.a, b = l.b }).ToList(),
         startRoomId = map.startRoomId,
@@ -60,7 +57,6 @@ public static class Projection
 
     public static WireRunStateView State(RunState run) => new()
     {
-        seed = run.seed,
         clientSeed = run.clientSeed == 0 ? null : run.clientSeed,
         status = run.status,
         seq = run.seq,
@@ -84,7 +80,6 @@ public static class Projection
         temptation = run.temptation,
         gifts = run.gifts,
         hardships = run.hardships,
-        choicePenalties = run.choicePenalties,
         rollPenalties = run.rollPenalties,
         finalBossKey = run.finalBossKey,
         bossChoice = run.bossChoice,
@@ -93,7 +88,8 @@ public static class Projection
         bossDeclined = run.bossDeclined,
         sectionBossOverrides = run.sectionBossOverrides,
         sectionSetPoolKey = run.sectionSetPoolKey,
-        sectionSetPoolSection = run.sectionSetPoolSection,
+        // Only the segment-set pools (LERUSE) put these on the wire, and always as a pair.
+        sectionSetPoolSection = run.sectionSetPoolKey is null ? null : run.sectionSetPoolSection,
         sectionRerollChance = run.sectionRerollChance,
         stats = run.stats,
         startDate = run.startDate,

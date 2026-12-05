@@ -139,6 +139,71 @@ public class CalibrationGateTests
     }
 
     [SkippableFact]
+    public void DiceDistributionMatchesTheCorpus()
+    {
+        var bundle = TestData.RequireBundle();
+        var calibration = LoadCalibration();
+        var corpus = calibration.GetProperty("dice").GetProperty("fractions");
+
+        var rng = new Rng(424242L);
+        const int draws = 200_000;
+        var counts = new Dictionary<int, int>();
+        for (var i = 0; i < draws; i++)
+        {
+            var value = DiceLaw.Draw(rng, bundle.Main?.dice.faces);
+            counts[value] = counts.GetValueOrDefault(value) + 1;
+        }
+
+        var failures = new List<string>();
+        foreach (var bucket in corpus.EnumerateObject())
+        {
+            var want = bucket.Value.GetDouble() * 100.0;
+            var got = Pct(counts.GetValueOrDefault(int.Parse(bucket.Name)), draws);
+            // 1.5pp: sampling noise at the corpus' n=9 472 is ~0.45pp, so anything wider than
+            // this would hide a real change in the law.
+            if (Math.Abs(want - got) > 1.5)
+                failures.Add($"face {bucket.Name}: corpus {want:F2}% vs generated {got:F2}%");
+        }
+
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
+    [SkippableFact]
+    public void PackSelectCountMatchesTheCorpus()
+    {
+        var calibration = LoadCalibration();
+        var maps = Generate(Samples);
+
+        // `selectCount` = personalityKeep + egoKeep for the pack the player opens, so measure
+        // it over the packs the generator actually put in rooms.
+        var corpus = calibration.GetProperty("pack_select_count");
+        var corpusTotal = corpus.EnumerateObject().Sum(p => p.Value.GetInt32());
+
+        var counts = new Dictionary<int, int>();
+        foreach (var pack in maps.SelectMany(m => m.rooms).SelectMany(r => r.packs))
+        {
+            var selectCount = pack.personalityKeep + pack.egoKeep;
+            counts[selectCount] = counts.GetValueOrDefault(selectCount) + 1;
+        }
+        var total = counts.Values.Sum();
+        Assert.True(total > 0, "no packs generated");
+
+        var failures = new List<string>();
+        foreach (var bucket in corpus.EnumerateObject())
+        {
+            var want = Pct(bucket.Value.GetInt32(), corpusTotal);
+            var got = Pct(counts.GetValueOrDefault(int.Parse(bucket.Name)), total);
+            if (Math.Abs(want - got) > Calibration.TypeMixTolerancePp)
+                failures.Add($"selectCount {bucket.Name}: corpus {want:F1}% vs generated {got:F1}%");
+        }
+        // The wire never shows any other selectCount value.
+        Assert.True(counts.Keys.All(k => k is 2 or 3),
+            "generated a PACK selectCount outside {2,3}: " + string.Join(",", counts.Keys));
+
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
+    [SkippableFact]
     public void EveryMetricUsedForGatingHasEnoughSamples()
     {
         var calibration = LoadCalibration();

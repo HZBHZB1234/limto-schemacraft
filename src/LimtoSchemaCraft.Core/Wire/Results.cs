@@ -27,24 +27,28 @@ public sealed class WireStartResult
     public WireRunInfo? run;
 }
 
+/// <summary>A roll answers with `{state, revealedRooms}` only — no `map`/`vision` (9 488/9 488
+/// captured samples). The newly revealed rooms travel in `revealedRooms`.</summary>
 public sealed class WireRollDiceResult
 {
+    public List<WireVisionRoom> revealedRooms = new();
     public WireRunStateView? state;
-    public List<WireVisionRoom>? revealedRooms;
-    public WireMap? map;
-    public WireVision? vision;
 }
 
+/// <summary>A move answers with `{state}` only (9 160/9 160 samples).</summary>
 public sealed class WireMoveResult
 {
     public WireRunStateView? state;
-    public WireMap? map;
-    public WireVision? vision;
 }
 
 public sealed class WireEndBattleResult
 {
     public WireRunStateView? state;
+
+    /// <summary>Abnormality observation unlocks the client reported, echoed back once the
+    /// battle that produced them is settled. Absent when the battle unlocked none — the real
+    /// server omits the key on 80% of samples.</summary>
+    public List<WireAbnormalityUnlock>? abnormalityLogs;
 }
 
 public sealed class WireChoiceResult
@@ -52,6 +56,15 @@ public sealed class WireChoiceResult
     public WireRunStateView? state;
     public WireMap? map;
     public WireVision? vision;
+    public WireChoiceOutcome? result;
+}
+
+/// <summary>`SelectLimtoChessSectionBossReward`, `SelectLimtoChessTemptation` and
+/// `UseLimtoChessUniversalShard` answer with `{state, result}` only — no map/vision.</summary>
+public sealed class WireOutcomeResult
+{
+    public WireRunStateView? state;
+    public WireChoiceOutcome? result;
 }
 
 public sealed class WireReportResult

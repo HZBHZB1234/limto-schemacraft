@@ -154,8 +154,16 @@ public class MapGeneratorTests
     }
 
     [SkippableFact]
-    public void PackRoomsCarrySixPacks_AndKeepCountsMatchTheWirePattern()
+    public void PackRoomsCarrySixPacks_WhoseMixesAreRowsOfTheDialsSheet()
     {
+        var bundle = TestData.RequireBundle();
+        var mixes = bundle.Dials.Pack.MixNormal
+            .Concat(bundle.Dials.Pack.MixElite)
+            .Where(m => m.Count >= 4)
+            .Select(m => (m[0], m[1], m[2], m[3]))
+            .ToHashSet();
+        Assert.NotEmpty(mixes);
+
         foreach (var map in Maps().Take(60))
         {
             foreach (var room in map.rooms)
@@ -168,8 +176,11 @@ public class MapGeneratorTests
                 Assert.Equal(6, room.packs.Count);
                 foreach (var pack in room.packs)
                 {
-                    Assert.Equal((int)Math.Ceiling(pack.personalityCards / 3.0), pack.personalityKeep);
-                    Assert.Equal((int)Math.Ceiling(pack.egoCards / 2.0), pack.egoKeep);
+                    // Every pack must be one of the sheet's mix rows: (personalityCards,
+                    // personalityKeep, egoCards, egoKeep) — not a ceil() reconstruction.
+                    Assert.Contains(
+                        (pack.personalityCards, pack.personalityKeep, pack.egoCards, pack.egoKeep),
+                        mixes);
                 }
             }
         }

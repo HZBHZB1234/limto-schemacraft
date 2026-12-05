@@ -1,0 +1,2421 @@
+{
+ "endpoints": {
+  "AcquireLimtoChessReward": {
+   "objects": {
+    "": {
+     "keys": [
+      "autoSelectBonusCount",
+      "passExp",
+      "reachedSection",
+      "record",
+      "rewardList",
+      "status"
+     ],
+     "seen": 479
+    },
+    "passExp": {
+     "keys": [
+      "acquiredExp",
+      "battleExp",
+      "bonusExp",
+      "weeklyExp",
+      "weeklyLimit"
+     ],
+     "seen": 479
+    },
+    "record": {
+     "keys": [
+      "bestSection",
+      "clearCount",
+      "playCount"
+     ],
+     "seen": 479
+    },
+    "rewardList": {
+     "keys": [
+      "id",
+      "num",
+      "type"
+     ],
+     "seen": 398
+    }
+   },
+   "samples": 479
+  },
+  "EndLimtoChessBattle": {
+   "objects": {
+    "": {
+     "keys": [
+      "abnormalityLogs",
+      "state"
+     ],
+     "seen": 6701
+    },
+    "abnormalityLogs": {
+     "keys": [
+      "id",
+      "k",
+      "p",
+      "ps",
+      "s"
+     ],
+     "seen": 3954
+    },
+    "abnormalityLogs.ps": {
+     "keys": [
+      "atkr",
+      "atrr",
+      "id"
+     ],
+     "seen": 6817
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentBattle",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 6701
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 905
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 10147
+    },
+    "state.currentBattle": {
+     "keys": [
+      "eliteEffects",
+      "retryCount",
+      "roomId",
+      "roomType"
+     ],
+     "seen": 485
+    },
+    "state.currentBattle.eliteEffects": {
+     "keys": [
+      "id",
+      "section"
+     ],
+     "seen": 105
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 4641
+    },
+    "state.pending": {
+     "keys": [
+      "giftIds",
+      "kind",
+      "offerIndexes",
+      "rewardOptions",
+      "roomId",
+      "roomPacks",
+      "selectCount",
+      "shownIndexes"
+     ],
+     "seen": 6075
+    },
+    "state.pending.rewardOptions": {
+     "keys": [
+      "amount",
+      "maxTargetSync",
+      "pack",
+      "targetCount",
+      "type"
+     ],
+     "seen": 2234
+    },
+    "state.pending.rewardOptions.pack": {
+     "keys": [
+      "kind",
+      "maxGrade",
+      "minGrade"
+     ],
+     "seen": 2234
+    },
+    "state.pending.roomPacks": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 29748
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 2475
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 86
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 53608
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 56019
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 6701
+    }
+   },
+   "samples": 6701
+  },
+  "GetLimtoChessInfo": {
+   "objects": {
+    "": {
+     "keys": [
+      "autoSelectBonusCount",
+      "autoSelectChanceLeft",
+      "autoSelectPreview",
+      "bossClearList",
+      "record",
+      "run",
+      "startPersonalitySelect"
+     ],
+     "seen": 1218
+    },
+    "autoSelectPreview": {
+     "keys": [
+      "decks",
+      "personalityIds"
+     ],
+     "seen": 1218
+    },
+    "autoSelectPreview.decks": {
+     "keys": [
+      "deckId",
+      "personalityIds",
+      "rolledAt"
+     ],
+     "seen": 360
+    },
+    "bossClearList": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 1522
+    },
+    "record": {
+     "keys": [
+      "bestSection",
+      "clearCount",
+      "playCount"
+     ],
+     "seen": 1218
+    },
+    "run": {
+     "keys": [
+      "map",
+      "state",
+      "vision"
+     ],
+     "seen": 177
+    },
+    "run.map": {
+     "keys": [
+      "links",
+      "rooms",
+      "sectionAreas",
+      "sectionBossRoomIds",
+      "startRoomId"
+     ],
+     "seen": 177
+    },
+    "run.map.links": {
+     "keys": [
+      "a",
+      "b"
+     ],
+     "seen": 1416
+    },
+    "run.map.rooms": {
+     "keys": [
+      "enemySetId",
+      "id",
+      "packGrade",
+      "section",
+      "type",
+      "x",
+      "y"
+     ],
+     "seen": 1416
+    },
+    "run.map.sectionAreas": {
+     "keys": [
+      "height",
+      "width",
+      "x",
+      "y"
+     ],
+     "seen": 885
+    },
+    "run.state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentBattle",
+      "currentRoomId",
+      "eliteWinCount",
+      "endedByWeeklyReset",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "lastRoll",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 177
+    },
+    "run.state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 21
+    },
+    "run.state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 208
+    },
+    "run.state.currentBattle": {
+     "keys": [
+      "eliteEffects",
+      "retryCount",
+      "roomId",
+      "roomType"
+     ],
+     "seen": 54
+    },
+    "run.state.currentBattle.eliteEffects": {
+     "keys": [
+      "id",
+      "section"
+     ],
+     "seen": 8
+    },
+    "run.state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 81
+    },
+    "run.state.lastRoll": {
+     "keys": [
+      "reachableRoomIds",
+      "value"
+     ],
+     "seen": 39
+    },
+    "run.state.pending": {
+     "keys": [
+      "cardSlotRerollCost",
+      "cardSlots",
+      "cards",
+      "egoSelectCount",
+      "eventId",
+      "eventOptions",
+      "kind",
+      "offerIndexes",
+      "packDraw",
+      "packLabel",
+      "rerolledOutCards",
+      "rewardOptions",
+      "roomId",
+      "roomPacks",
+      "selectCount",
+      "shownIndexes"
+     ],
+     "seen": 15
+    },
+    "run.state.pending.cardSlots": {
+     "keys": [
+      "isRerolled",
+      "kind"
+     ],
+     "seen": 27
+    },
+    "run.state.pending.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 27
+    },
+    "run.state.pending.eventOptions": {
+     "keys": [
+      "hardship"
+     ],
+     "seen": 9
+    },
+    "run.state.pending.eventOptions.hardship": {
+     "keys": [
+      "axis",
+      "percent"
+     ],
+     "seen": 6
+    },
+    "run.state.pending.packDraw": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "packIndex",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 5
+    },
+    "run.state.pending.packLabel": {
+     "keys": [
+      "grade",
+      "packId"
+     ],
+     "seen": 5
+    },
+    "run.state.pending.rerolledOutCards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 1
+    },
+    "run.state.pending.rewardOptions": {
+     "keys": [
+      "amount",
+      "maxTargetSync",
+      "targetCount",
+      "type"
+     ],
+     "seen": 9
+    },
+    "run.state.pending.roomPacks": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 24
+    },
+    "run.state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 25
+    },
+    "run.state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 1
+    },
+    "run.state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 1416
+    },
+    "run.state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 1352
+    },
+    "run.state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 177
+    },
+    "run.vision": {
+     "keys": [
+      "rooms"
+     ],
+     "seen": 177
+    },
+    "run.vision.rooms": {
+     "keys": [
+      "packs",
+      "roomId"
+     ],
+     "seen": 1161
+    },
+    "run.vision.rooms.packs": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 4902
+    },
+    "startPersonalitySelect": {
+     "keys": [
+      "autoBudget",
+      "autoMaxCount",
+      "manualBudget",
+      "manualMaxCount",
+      "manualTopCost",
+      "manualTopCostMaxCount"
+     ],
+     "seen": 1218
+    }
+   },
+   "samples": 1218
+  },
+  "GetLimtoChessReport": {
+   "objects": {
+    "": {
+     "keys": [
+      "completionEgoCompleteSinnerIds",
+      "completionMaxSyncSinnerIds",
+      "completionSingleKeyword",
+      "completionSingleKeywordCount",
+      "completionStage",
+      "damageList",
+      "packList",
+      "packStats",
+      "replaceHistoryList",
+      "rewardPreview"
+     ],
+     "seen": 480
+    },
+    "damageList": {
+     "keys": [
+      "battleCount",
+      "clashCount",
+      "clashWinCount",
+      "dealtDamage",
+      "egoDamage",
+      "killCount",
+      "personalityId",
+      "takenDamage"
+     ],
+     "seen": 3289
+    },
+    "packList": {
+     "keys": [
+      "egoCount",
+      "grade",
+      "packId",
+      "personalityCount"
+     ],
+     "seen": 3049
+    },
+    "packStats": {
+     "keys": [
+      "egoEquipCount",
+      "egoReplaceCount",
+      "joinCount",
+      "replaceCount",
+      "rerollChanceSpent",
+      "universalShardGained"
+     ],
+     "seen": 480
+    },
+    "replaceHistoryList": {
+     "keys": [
+      "cardType",
+      "fromId",
+      "sinnerId",
+      "toId"
+     ],
+     "seen": 2453
+    },
+    "rewardPreview": {
+     "keys": [
+      "passExp",
+      "rewardList"
+     ],
+     "seen": 480
+    },
+    "rewardPreview.passExp": {
+     "keys": [
+      "acquiredExp",
+      "battleExp",
+      "bonusExp",
+      "weeklyExp",
+      "weeklyLimit"
+     ],
+     "seen": 480
+    },
+    "rewardPreview.rewardList": {
+     "keys": [
+      "id",
+      "num",
+      "type"
+     ],
+     "seen": 399
+    }
+   },
+   "samples": 480
+  },
+  "GiveUpLimtoChess": {
+   "objects": {
+    "": {
+     "keys": [
+      "state"
+     ],
+     "seen": 330
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 330
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 55
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 337
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 293
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 231
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 4
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 2640
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 2916
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 330
+    }
+   },
+   "samples": 330
+  },
+  "MoveLimtoChessRoom": {
+   "objects": {
+    "": {
+     "keys": [
+      "state"
+     ],
+     "seen": 9168
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentBattle",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "temptation",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 9168
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 1257
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 13887
+    },
+    "state.currentBattle": {
+     "keys": [
+      "eliteEffects",
+      "roomId",
+      "roomType"
+     ],
+     "seen": 6456
+    },
+    "state.currentBattle.eliteEffects": {
+     "keys": [
+      "id",
+      "section"
+     ],
+     "seen": 1098
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 6540
+    },
+    "state.pending": {
+     "keys": [
+      "eventId",
+      "eventOptions",
+      "kind",
+      "rewardOptions",
+      "roomId",
+      "selectCount"
+     ],
+     "seen": 2045
+    },
+    "state.pending.eventOptions": {
+     "keys": [
+      "blockReason",
+      "hardship",
+      "missingBossKeys"
+     ],
+     "seen": 2497
+    },
+    "state.pending.eventOptions.hardship": {
+     "keys": [
+      "axis",
+      "percent"
+     ],
+     "seen": 1230
+    },
+    "state.pending.rewardOptions": {
+     "keys": [
+      "amount",
+      "maxTargetSync",
+      "targetCount",
+      "type"
+     ],
+     "seen": 3894
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 3670
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 91
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 73344
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 79198
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 9168
+    },
+    "state.temptation": {
+     "keys": [
+      "mpChange",
+      "roomId",
+      "slots",
+      "type"
+     ],
+     "seen": 254
+    },
+    "state.temptation.slots": {
+     "keys": [
+      "cards",
+      "kind",
+      "rollCost"
+     ],
+     "seen": 762
+    },
+    "state.temptation.slots.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 1524
+    }
+   },
+   "samples": 9168
+  },
+  "RerollLimtoChessPack": {
+   "objects": {
+    "": {
+     "keys": [
+      "state"
+     ],
+     "seen": 2230
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 2230
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 279
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 3275
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 1540
+    },
+    "state.pending": {
+     "keys": [
+      "kind",
+      "offerIndexes",
+      "roomId",
+      "roomPacks",
+      "selectCount",
+      "shownIndexes"
+     ],
+     "seen": 2230
+    },
+    "state.pending.roomPacks": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 13380
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 250
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 16
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 17840
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 18658
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 2230
+    }
+   },
+   "samples": 2230
+  },
+  "RerollLimtoChessPackCard": {
+   "objects": {
+    "": {
+     "keys": [
+      "state"
+     ],
+     "seen": 3910
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 3910
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 722
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 5743
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 2986
+    },
+    "state.pending": {
+     "keys": [
+      "cardSlotRerollCost",
+      "cardSlots",
+      "cards",
+      "egoSelectCount",
+      "kind",
+      "packDraw",
+      "packLabel",
+      "rerolledOutCards",
+      "roomId",
+      "selectCount"
+     ],
+     "seen": 3910
+    },
+    "state.pending.cardSlots": {
+     "keys": [
+      "isNoCandidate",
+      "isRerolled",
+      "kind"
+     ],
+     "seen": 21402
+    },
+    "state.pending.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 21402
+    },
+    "state.pending.packDraw": {
+     "keys": [
+      "cardSync",
+      "egoCards",
+      "egoKeep",
+      "packIndex",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 3910
+    },
+    "state.pending.packLabel": {
+     "keys": [
+      "grade",
+      "packId"
+     ],
+     "seen": 3910
+    },
+    "state.pending.rerolledOutCards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 6944
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 219
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 62
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 31280
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 36354
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 3910
+    }
+   },
+   "samples": 3910
+  },
+  "RollLimtoChessAutoSelect": {
+   "objects": {
+    "": {
+     "keys": [
+      "autoSelectBonusCount",
+      "autoSelectChanceLeft",
+      "autoSelectPreview"
+     ],
+     "seen": 892
+    },
+    "autoSelectPreview": {
+     "keys": [
+      "decks",
+      "personalityIds"
+     ],
+     "seen": 892
+    },
+    "autoSelectPreview.decks": {
+     "keys": [
+      "deckId",
+      "personalityIds",
+      "rolledAt"
+     ],
+     "seen": 1672
+    }
+   },
+   "samples": 892
+  },
+  "RollLimtoChessDice": {
+   "objects": {
+    "": {
+     "keys": [
+      "revealedRooms",
+      "state"
+     ],
+     "seen": 9496
+    },
+    "revealedRooms": {
+     "keys": [
+      "packs",
+      "roomId"
+     ],
+     "seen": 12387
+    },
+    "revealedRooms.packs": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 46194
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "lastRoll",
+      "normalWinCount",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 9496
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 1271
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 14172
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 6841
+    },
+    "state.lastRoll": {
+     "keys": [
+      "reachableRoomIds",
+      "value"
+     ],
+     "seen": 9496
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 4345
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 92
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 75968
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 81964
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 9496
+    }
+   },
+   "samples": 9496
+  },
+  "SelectLimtoChessChoice": {
+   "objects": {
+    "": {
+     "keys": [
+      "map",
+      "result",
+      "state",
+      "vision"
+     ],
+     "seen": 14811
+    },
+    "map": {
+     "keys": [
+      "links",
+      "rooms",
+      "sectionAreas",
+      "sectionBossRoomIds",
+      "startRoomId"
+     ],
+     "seen": 136
+    },
+    "map.links": {
+     "keys": [
+      "a",
+      "b"
+     ],
+     "seen": 1088
+    },
+    "map.rooms": {
+     "keys": [
+      "enemySetId",
+      "id",
+      "packGrade",
+      "section",
+      "type",
+      "x",
+      "y"
+     ],
+     "seen": 1088
+    },
+    "map.sectionAreas": {
+     "keys": [
+      "concept",
+      "height",
+      "width",
+      "x",
+      "y"
+     ],
+     "seen": 683
+    },
+    "result": {
+     "keys": [
+      "cards",
+      "rosterDrops",
+      "shardSyncUps",
+      "swaps",
+      "syncUps"
+     ],
+     "seen": 14811
+    },
+    "result.cards": {
+     "keys": [
+      "baseEgoId",
+      "cardType",
+      "id",
+      "outcome",
+      "refundShard",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 13345
+    },
+    "result.rosterDrops": {
+     "keys": [
+      "personalityId",
+      "refundShard",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 582
+    },
+    "result.shardSyncUps": {
+     "keys": [
+      "count",
+      "sinnerId",
+      "universalShard"
+     ],
+     "seen": 2477
+    },
+    "result.swaps": {
+     "keys": [
+      "fromPersonalityId",
+      "fromSync",
+      "personalityId",
+      "refundShard",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 279
+    },
+    "result.syncUps": {
+     "keys": [
+      "fromSync",
+      "sinnerId",
+      "toSync"
+     ],
+     "seen": 1121
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 14811
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 1901
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 22564
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 10328
+    },
+    "state.pending": {
+     "keys": [
+      "cardSlotRerollCost",
+      "cardSlots",
+      "cards",
+      "egoSelectCount",
+      "eventId",
+      "eventOptions",
+      "eventPick",
+      "kind",
+      "packDraw",
+      "packLabel",
+      "rewardOptions",
+      "roomId",
+      "selectCount"
+     ],
+     "seen": 6696
+    },
+    "state.pending.cardSlots": {
+     "keys": [
+      "isNoCandidate",
+      "kind"
+     ],
+     "seen": 27381
+    },
+    "state.pending.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 27381
+    },
+    "state.pending.eventOptions": {
+     "keys": [
+      "blockReason",
+      "hardship"
+     ],
+     "seen": 1819
+    },
+    "state.pending.eventOptions.hardship": {
+     "keys": [
+      "axis",
+      "percent"
+     ],
+     "seen": 1217
+    },
+    "state.pending.eventPick": {
+     "keys": [
+      "ids",
+      "keys",
+      "keyword",
+      "kind",
+      "optionIndex",
+      "pickedIds"
+     ],
+     "seen": 602
+    },
+    "state.pending.packDraw": {
+     "keys": [
+      "cardSync",
+      "egoCards",
+      "egoKeep",
+      "packIndex",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 5065
+    },
+    "state.pending.packLabel": {
+     "keys": [
+      "grade",
+      "packId"
+     ],
+     "seen": 5065
+    },
+    "state.pending.rewardOptions": {
+     "keys": [
+      "amount",
+      "cards",
+      "targetCount",
+      "type"
+     ],
+     "seen": 4116
+    },
+    "state.pending.rewardOptions.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 3840
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 2317
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 134
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 118488
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 126959
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 14811
+    },
+    "vision": {
+     "keys": [
+      "rooms"
+     ],
+     "seen": 136
+    },
+    "vision.rooms": {
+     "keys": [
+      "packs",
+      "roomId"
+     ],
+     "seen": 1088
+    },
+    "vision.rooms.packs": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "grade",
+      "packId",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 4440
+    }
+   },
+   "samples": 14811
+  },
+  "SelectLimtoChessSectionBossReward": {
+   "objects": {
+    "": {
+     "keys": [
+      "result",
+      "state"
+     ],
+     "seen": 1118
+    },
+    "result": {
+     "keys": [
+      "cards",
+      "rosterDrops",
+      "shardSyncUps",
+      "swaps",
+      "syncUps"
+     ],
+     "seen": 1118
+    },
+    "result.shardSyncUps": {
+     "keys": [
+      "count",
+      "sinnerId",
+      "universalShard"
+     ],
+     "seen": 47
+    },
+    "result.syncUps": {
+     "keys": [
+      "fromSync",
+      "sinnerId",
+      "toSync"
+     ],
+     "seen": 629
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 1118
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 178
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 1585
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 790
+    },
+    "state.pending": {
+     "keys": [
+      "cardSlotRerollCost",
+      "cardSlots",
+      "cards",
+      "egoSelectCount",
+      "kind",
+      "packDraw",
+      "packLabel",
+      "roomId",
+      "selectCount"
+     ],
+     "seen": 1118
+    },
+    "state.pending.cardSlots": {
+     "keys": [
+      "kind"
+     ],
+     "seen": 5590
+    },
+    "state.pending.cards": {
+     "keys": [
+      "cardType",
+      "id",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 5590
+    },
+    "state.pending.packDraw": {
+     "keys": [
+      "egoCards",
+      "egoKeep",
+      "packIndex",
+      "personalityCards",
+      "personalityKeep"
+     ],
+     "seen": 1118
+    },
+    "state.pending.packLabel": {
+     "keys": [
+      "grade",
+      "packId"
+     ],
+     "seen": 1118
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 11
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 8944
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 9489
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 1118
+    }
+   },
+   "samples": 1118
+  },
+  "SelectLimtoChessTemptation": {
+   "objects": {
+    "": {
+     "keys": [
+      "result",
+      "state"
+     ],
+     "seen": 253
+    },
+    "result": {
+     "keys": [
+      "cards",
+      "rosterDrops",
+      "shardSyncUps",
+      "swaps",
+      "syncUps"
+     ],
+     "seen": 253
+    },
+    "result.cards": {
+     "keys": [
+      "baseEgoId",
+      "cardType",
+      "id",
+      "outcome",
+      "refundShard",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 430
+    },
+    "result.rosterDrops": {
+     "keys": [
+      "personalityId",
+      "refundShard",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 8
+    },
+    "result.shardSyncUps": {
+     "keys": [
+      "count",
+      "sinnerId",
+      "universalShard"
+     ],
+     "seen": 15
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 253
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 80
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 424
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 306
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 20
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 5
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 2024
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 3289
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 253
+    }
+   },
+   "samples": 253
+  },
+  "StartLimtoChess": {
+   "objects": {
+    "": {
+     "keys": [
+      "run"
+     ],
+     "seen": 485
+    },
+    "run": {
+     "keys": [
+      "map",
+      "state",
+      "vision"
+     ],
+     "seen": 485
+    },
+    "run.map": {
+     "keys": [
+      "links",
+      "rooms",
+      "sectionAreas",
+      "sectionBossRoomIds",
+      "startRoomId"
+     ],
+     "seen": 485
+    },
+    "run.map.links": {
+     "keys": [
+      "a",
+      "b"
+     ],
+     "seen": 3880
+    },
+    "run.map.rooms": {
+     "keys": [
+      "enemySetId",
+      "id",
+      "packGrade",
+      "section",
+      "type",
+      "x",
+      "y"
+     ],
+     "seen": 3880
+    },
+    "run.map.sectionAreas": {
+     "keys": [
+      "concept",
+      "height",
+      "width",
+      "x",
+      "y"
+     ],
+     "seen": 2425
+    },
+    "run.state": {
+     "keys": [
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 485
+    },
+    "run.state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 594
+    },
+    "run.state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 3880
+    },
+    "run.state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 1288
+    },
+    "run.state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 485
+    },
+    "run.vision": {
+     "keys": [
+      "rooms"
+     ],
+     "seen": 485
+    }
+   },
+   "samples": 485
+  },
+  "UseLimtoChessUniversalShard": {
+   "objects": {
+    "": {
+     "keys": [
+      "result",
+      "state"
+     ],
+     "seen": 456
+    },
+    "result": {
+     "keys": [
+      "cards",
+      "rosterDrops",
+      "shardSyncUps",
+      "swaps",
+      "syncUps"
+     ],
+     "seen": 456
+    },
+    "result.syncUps": {
+     "keys": [
+      "fromSync",
+      "sinnerId",
+      "toSync"
+     ],
+     "seen": 456
+    },
+    "state": {
+     "keys": [
+      "bossChoice",
+      "bossClearsAtStart",
+      "bossDeclined",
+      "bossStageUnlocked",
+      "bossWinCount",
+      "clientSeed",
+      "currentRoomId",
+      "eliteWinCount",
+      "finalBossKey",
+      "gifts",
+      "hardships",
+      "isAutoSelect",
+      "normalWinCount",
+      "pending",
+      "rerollChance",
+      "rerollCountInBattle",
+      "reserveRoll",
+      "reserveRollUsedInSection",
+      "rollCountInSection",
+      "rollPenalties",
+      "section",
+      "sectionBossOverrides",
+      "sectionRerollChance",
+      "sectionSetPoolKey",
+      "sectionSetPoolSection",
+      "seq",
+      "sinners",
+      "startDate",
+      "stats",
+      "status",
+      "universalShard",
+      "visitedRoomIds"
+     ],
+     "seen": 456
+    },
+    "state.bossChoice": {
+     "keys": [
+      "eventId"
+     ],
+     "seen": 212
+    },
+    "state.bossClearsAtStart": {
+     "keys": [
+      "bossKey",
+      "count",
+      "state"
+     ],
+     "seen": 851
+    },
+    "state.hardships": {
+     "keys": [
+      "axis",
+      "eventId",
+      "percent"
+     ],
+     "seen": 722
+    },
+    "state.pending": {
+     "keys": [
+      "kind",
+      "rewardOptions",
+      "roomId",
+      "selectCount",
+      "universalShardUseCount"
+     ],
+     "seen": 456
+    },
+    "state.pending.rewardOptions": {
+     "keys": [
+      "amount",
+      "maxTargetSync",
+      "targetCount",
+      "type"
+     ],
+     "seen": 1368
+    },
+    "state.rollPenalties": {
+     "keys": [
+      "id",
+      "section",
+      "value"
+     ],
+     "seen": 234
+    },
+    "state.sectionBossOverrides": {
+     "keys": [
+      "bossKey",
+      "section"
+     ],
+     "seen": 22
+    },
+    "state.sinners": {
+     "keys": [
+      "egos",
+      "isOwned",
+      "mp",
+      "order",
+      "personalityId",
+      "shard",
+      "shardInSync",
+      "sinnerId",
+      "sync"
+     ],
+     "seen": 3648
+    },
+    "state.sinners.egos": {
+     "keys": [
+      "egoId",
+      "level"
+     ],
+     "seen": 6690
+    },
+    "state.stats": {
+     "keys": [
+      "danteAbilityUseCount",
+      "retryCount",
+      "rollCount",
+      "startMaxCost"
+     ],
+     "seen": 456
+    }
+   },
+   "samples": 456
+  }
+ },
+ "source": "capture corpus (LimtoChess responses)"
+}

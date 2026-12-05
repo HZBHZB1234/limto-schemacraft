@@ -34,7 +34,12 @@ public sealed class StaticBundle
     public SchemaCraftRow? Main { get; private set; }
     public CatalogRow? Catalog { get; private set; }
     public List<SynergyRow> Synergy { get; private set; } = new();
+    public DialsBundle Dials { get; private set; } = new();
     public string Root { get; private set; } = "";
+
+    /// <summary>True when the tuning sheet was found. Without it the engine falls back to
+    /// the sheet defaults in <see cref="Dials"/>, which are the shipped values.</summary>
+    public bool DialsAvailable { get; private set; }
 
     /// <summary>Mental-point bounds; -45..45 in the shipped build. Read from dials when the
     /// table exposes them, otherwise the value the static data implies.</summary>
@@ -72,6 +77,7 @@ public sealed class StaticBundle
         bundle.Synergy = bundle.LoadTable<SynergyRow>(baseDir, "schema-craft-synergy") ?? new List<SynergyRow>();
 
         bundle.ReadMentalBounds(baseDir);
+        bundle.ReadDials(baseDir);
 
         foreach (var (name, present) in new[]
                  {
@@ -197,8 +203,57 @@ public sealed class StaticBundle
         }
     }
 
-    private static int? FindNumber(JsonNode? node, string lowerName)
+    /// <summary>
+    /// Reads the tuning sheet. Each dial group is deserialized by its own name so one
+    /// re-shaped group (the game does rename these) cannot take the others down with it.
+    /// </summary>
+    private void ReadDials(string baseDir)
     {
+        foreach (var file in ResolveFiles(baseDir, "schema-craft-dials"))
+        {
+            try
+            {
+                var node = JsonNode.Parse(File.ReadAllText(file));
+                if (node?["list"] is not JsonArray list || list.Count == 0) continue;
+                var row = list[0];
+                if (row is null) continue;
+
+                var bundle = new DialsBundle();
+                bundle.LimtoMapLogic = Group<MapLogicDials>(row, "LimtoMapLogic", file);
+                bundle.LimtoScenarioDials = Group<ScenarioDials>(row, "LimtoScenarioDials", file);
+                bundle.LimtoRewardDials = Group<RewardDials>(row, "LimtoRewardDials", file);
+                bundle.LimtoPackDials = Group<PackDials>(row, "LimtoPackDials", file);
+                bundle.LimtoMapDials = Group<MapDials>(row, "LimtoMapDials", file);
+                bundle.LimtoEventDials = Group<EventDials>(row, "LimtoEventDials", file);
+                bundle.LimtoChoicePenaltyDials = Group<ChoicePenaltyDials>(row, "LimtoChoicePenaltyDials", file);
+
+                Dials = bundle;
+                DialsAvailable = bundle.LimtoMapDials is not null || bundle.LimtoScenarioDials is not null;
+                if (!DialsAvailable) _diagnostics.Add($"{Path.GetFileName(file)}: no recognised dial groups");
+                return;
+            }
+            catch (Exception e)
+            {
+                _diagnostics.Add($"{Path.GetFileName(file)}: dials unreadable: {e.GetType().Name}: {e.Message}");
+            }
+        }
+        _diagnostics.Add("no schema-craft-dials table: using the shipped dial defaults");
+    }
+
+    private T? Group<T>(JsonNode row, string name, string file) where T : class
+    {
+        try
+        {
+            return row[name] is JsonNode node ? node.Deserialize<T>(TableJson.Options) : null;
+        }
+        catch (Exception e)
+        {
+            _diagnostics.Add($"{Path.GetFileName(file)}: {name} unreadable: {e.Message}");
+            return null;
+        }
+    }
+
+    private static int? FindNumber(JsonNode? node, string lowerName)    {
         switch (node)
         {
             case JsonObject obj:
@@ -249,4 +304,45 @@ public sealed class StaticBundle
         .Where(p => p.cost <= maxCost)
         .OrderBy(p => p.personalityId)
         .ToList();
+
+    /// <summary>
+    /// The (personalityCards, personalityKeep, egoCards, egoKeep) quadruple for one pack.
+    ///
+    /// `LimtoPackDials` names these mixes directly: `MixNormal` = [[3,1,2,1],[5,2,0,0],
+    /// [0,0,5,2]] with `MixWeightsNormalBySegment`/`MixWeightsEliteBySegment` (`MixElite` has
+    /// a fourth row). Every `packDraw` shape in the corpus is one of these rows, so the
+    /// earlier `ceil(cards/3)` reconstruction is gone.
+    /// </summary>
+    public (int personalityCards, int personalityKeep, int egoCards, int egoKeep) PackMix(
+        Gen.Rng rng, int section, bool elite)
+    {
+        var pack = Dials.Pack;
+        var mixes = elite && pack.MixElite.Count > 0 ? pack.MixElite : pack.MixNormal;
+        var weightsTable = elite && pack.MixWeightsEliteBySegment.Count > 0
+            ? pack.MixWeightsEliteBySegment
+            : pack.MixWeightsNormalBySegment;
+
+        if (mixes.Count == 0) return (3, 1, 2, 1);
+
+        var row = Math.Clamp(section - 1, 0, Math.Max(0, weightsTable.Count - 1));
+        var weights = row < weightsTable.Count
+            ? weightsTable[row].Select(w => (int)Math.Round(w)).ToList()
+            : Enumerable.Repeat(1, mixes.Count).ToList();
+        if (weights.Count != mixes.Count) weights = Enumerable.Repeat(1, mixes.Count).ToList();
+
+        var idx = rng.WeightedIndex(weights);
+        if (idx < 0) idx = 0;
+        var mix = mixes[Math.Clamp(idx, 0, mixes.Count - 1)];
+        if (mix.Count < 4) return (3, 1, 2, 1);
+        return (mix[0], mix[1], mix[2], mix[3]);
+    }
+
+    /// <summary>Shards needed to raise `sync` by one, from `FragmentCostBySync`
+    /// (`[2,3,3]` — the cost for sync 1→2, 2→3, 3→4). Returns 0 when already capped.</summary>
+    public int ShardCostForSync(int sync, List<int> costs)
+    {
+        if (costs.Count == 0) return 2;
+        if (sync >= Math.Max(1, Dials.Scenario.MaxSync)) return 0;
+        return costs[Math.Clamp(sync - 1, 0, costs.Count - 1)];
+    }
 }

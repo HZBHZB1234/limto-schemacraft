@@ -118,9 +118,6 @@ public sealed class WireRoom
     public string type = "";
     public string? enemySetId;
     public int? packGrade;
-    public string? bonus;
-    public List<WireEliteEffect>? eliteEffects;
-    public int? eventStage;
 }
 
 public sealed class WireRoomLink
@@ -197,7 +194,9 @@ public sealed class WireSinnerSlot
     public int mp;
     public int shard;
     public int shardInSync;
-    public List<WireEgoSlot> egos = new();
+    /// <summary>Omitted when empty: the real wire sends no `egos` key at all for a sinner
+    /// who owns none (verified: 0 of 3 872 StartLimtoChess sinner objects carry it).</summary>
+    public List<WireEgoSlot>? egos;
     public int order;
 }
 
@@ -213,6 +212,18 @@ public sealed class WirePackLabel
 {
     public int packId;
     public int grade;
+}
+
+/// <summary>The draw that produced a PACK's cards. `cardSync` is a wire-only field the
+/// decompiled DTO lacks (8 of 10 088 PACK samples carry it), so it is nullable.</summary>
+public sealed class WirePackDraw
+{
+    public int packIndex;
+    public int personalityCards;
+    public int personalityKeep;
+    public int egoCards;
+    public int egoKeep;
+    public int? cardSync;
 }
 
 public sealed class WirePackCardSlot
@@ -269,6 +280,7 @@ public sealed class WireEventPick
     public List<int>? ids;
     public List<string>? keys;
     public string? keyword;
+    public List<int>? pickedIds;
 }
 
 /// <summary>
@@ -296,9 +308,68 @@ public sealed class WirePendingChoice
     public WireEventPick? eventPick;
 
     // Present on the wire but absent from the decompiled DTO — see WIRE-CONTRACT §2.3.
-    public WireRoomPack? packDraw;
+    public WirePackDraw? packDraw;
     public int? cardSlotRerollCost;
     public List<WirePackCard>? rerolledOutCards;
+}
+
+/// <summary>
+/// The outcome payload several ops return *beside* `state`:
+/// `{"cards":[],"rosterDrops":[],"shardSyncUps":[],"swaps":[],"syncUps":[]}`. Emitted by
+/// SelectLimtoChessChoice, SelectLimtoChessSectionBossReward, SelectLimtoChessTemptation and
+/// UseLimtoChessUniversalShard. All five lists are always present, empty when nothing
+/// happened — verified on every captured sample.
+/// </summary>
+public sealed class WireChoiceOutcome
+{
+    public List<WireOutcomeCard> cards = new();
+    public List<WireRosterDrop> rosterDrops = new();
+    public List<WireShardSyncUp> shardSyncUps = new();
+    public List<WireSwap> swaps = new();
+    public List<WireSyncUpRecord> syncUps = new();
+}
+
+public sealed class WireOutcomeCard
+{
+    public string cardType = "";
+    public int id;
+    public int? sinnerId;
+    public int? sync;
+    public string? outcome;
+    public int? baseEgoId;
+    public int? refundShard;
+}
+
+public sealed class WireRosterDrop
+{
+    public int sinnerId;
+    public int personalityId;
+    public int sync;
+    public int refundShard;
+}
+
+public sealed class WireShardSyncUp
+{
+    public int sinnerId;
+    public int count;
+    public int universalShard;
+}
+
+public sealed class WireSwap
+{
+    public int sinnerId;
+    public int? fromPersonalityId;
+    public int? fromSync;
+    public int personalityId;
+    public int sync;
+    public int refundShard;
+}
+
+public sealed class WireSyncUpRecord
+{
+    public int sinnerId;
+    public int fromSync;
+    public int toSync;
 }
 
 public sealed class WireTemptationSlot
@@ -321,7 +392,10 @@ public sealed class WireCurrentBattle
     public int roomId;
     public string roomType = "";
     public List<WireEliteEffect>? eliteEffects;
-    public int retryCount;
+
+    /// <summary>Only sent once the battle has been retried (absent on every fresh
+    /// `currentBattle`, present on all 485 captured retried ones).</summary>
+    public int? retryCount;
 }
 
 public sealed class WireGiftSlot
@@ -366,9 +440,14 @@ public sealed class WireSectionBossOverride
     public string bossKey = "";
 }
 
+/// <summary>`state.stats`. `rollCount` is always present; the other three appear only once
+/// the client has reported them (absent from ~73% of captured states), so nullable.</summary>
 public sealed class WireRunStats
 {
     public int rollCount;
+    public int? danteAbilityUseCount;
+    public int? retryCount;
+    public int? startMaxCost;
 }
 
 public static class LimtoRunStatus
@@ -431,7 +510,6 @@ public static class LimtoRewardOptionType
 /// (a fresh run has no `pending`, no `currentBattle`, no `lastRoll`).</summary>
 public sealed class WireRunStateView
 {
-    public int? seed;
     public int? clientSeed;
     public int status;
     public bool? endedByWeeklyReset;
@@ -456,7 +534,6 @@ public sealed class WireRunStateView
     public WireTemptation? temptation;
     public List<WireGiftSlot> gifts = new();
     public List<WireHardship> hardships = new();
-    public List<WireChoicePenalty>? choicePenalties;
     public List<WireRollPenalty>? rollPenalties;
     public string? finalBossKey;
     public WireBossChoice? bossChoice;

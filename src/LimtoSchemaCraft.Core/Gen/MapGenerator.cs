@@ -470,9 +470,18 @@ public sealed class MapGenerator
     private static int Degree(RunMap map, int roomId) => map.Neighbours(roomId).Count();
 
     /// <summary>
-    /// Places the fixed rooms first (START / REST / section boss — each exactly one, as
-    /// verified on 791 captured maps per section), then draws the remaining rooms from the
-    /// measured per-section type mix, then attaches enemies / pack grades / elite effects.
+    /// ROOM_CONTENTS' room-type pass.
+    ///
+    /// The fixed rooms come first (exactly one START in section 1, one REST and one boss per
+    /// section — verified on 791 captured maps per section). The remaining rooms then follow
+    /// `LimtoMapDials.SectionRules` in table order: `ELITE` (sections 2-5, one guaranteed,
+    /// a second at 35% when the section has 7+ rooms), `TEMPTATION` (sections 3 and 4-5, 50%
+    /// each) and `EVENT` (per-section chance), with everything else NORMAL.
+    ///
+    /// The measured type mix in <see cref="Calibration.TypeMixBySection"/> is the fallback for
+    /// when the dial sheet is absent, and the gate that proves the rules were implemented
+    /// correctly: s1 has no ELITE and no TEMPTATION, and the elite share of ~20% in s2-s5 is
+    /// exactly "one guaranteed + 35% of a second".
     /// </summary>
     private void AssignTypes(Rng rng, Band band, List<RunRoom> rooms, RunRoom boss, int section, bool last)
     {
@@ -499,16 +508,18 @@ public sealed class MapGenerator
             start.type = LimtoRoomType.Start;
         }
 
-        var mix = Calibration.TypeMixBySection.TryGetValue(section, out var m)
-            ? m
-            : Calibration.TypeMixBySection[5];
-        var weights = mix.Select(x => x.Weight).ToList();
-        foreach (var room in rooms)
+        var free = rooms.Where(r => r.id != boss.id && r.id != rest.id
+                                    && r.type != LimtoRoomType.Start).ToList();
+        rng.Shuffle(free);
+
+        var rules = _tables.Dials.Map.SectionRules;
+        if (rules is { Count: > 0 })
         {
-            if (room.id == boss.id || room.id == rest.id) continue;
-            if (room.type is LimtoRoomType.Start) continue;
-            var idx = rng.WeightedIndex(weights);
-            room.type = idx >= 0 ? mix[idx].Type : LimtoRoomType.Normal;
+            PlaceByRules(rng, rules, section, rooms.Count, free);
+        }
+        else
+        {
+            PlaceByCalibratedMix(rng, section, free);
         }
 
         var eliteEffects = _tables.Main?.eliteEffectList ?? new List<EliteEffectRow>();
@@ -519,8 +530,8 @@ public sealed class MapGenerator
                 case LimtoRoomType.Normal:
                 case LimtoRoomType.Elite:
                     room.enemySetId = PickEnemySet(rng, room.type, section);
-                    room.packGrade = PickPackGrade(rng, section);
-                    room.packs = BuildPacks(rng, room.packGrade.Value);
+                    room.packGrade = PickPackGrade(rng, section, room.type == LimtoRoomType.Elite);
+                    room.packs = BuildPacks(rng, room.packGrade.Value, room.type == LimtoRoomType.Elite);
                     if (room.type == LimtoRoomType.Elite)
                     {
                         var pool = eliteEffects
@@ -540,6 +551,72 @@ public sealed class MapGenerator
         }
     }
 
+    /// <summary>Applies the dial sheet's ordered rule list to the section's free rooms.</summary>
+    private static void PlaceByRules(Rng rng, List<SectionRule> rules, int section, int roomCount,
+        List<RunRoom> free)
+    {
+        foreach (var room in free) room.type = LimtoRoomType.Normal;
+        var cursor = 0;
+
+        foreach (var rule in rules)
+        {
+            if (!rule.AppliesTo(section)) continue;
+            switch (rule.type)
+            {
+                case "ROOMS":
+                case "NORMAL":
+                case "BOSS_EVENT":
+                    continue;
+            }
+
+            var count = Math.Max(0, rule.count ?? 0);
+            if (rule.conditions is { Count: > 0 })
+            {
+                var ok = true;
+                foreach (var condition in rule.conditions)
+                {
+                    if (string.Equals(condition.type, "ROOM_COUNT_MIN", StringComparison.Ordinal)
+                        && roomCount < (condition.value ?? 0))
+                        ok = false;
+                }
+                if (!ok) continue;
+            }
+
+            var times = count;
+            if (rule.chance is { } chance) times = rng.Chance(chance) ? count : 0;
+
+            var grace = rule.total is { Count: 2 } ? rule.total[1] : 0;
+            _ = grace;
+
+            for (var i = 0; i < times && cursor < free.Count; i++)
+            {
+                var target = free[cursor];
+                if (target.type != LimtoRoomType.Normal) continue;
+                cursor++;
+                target.type = rule.type switch
+                {
+                    "ELITE" => LimtoRoomType.Elite,
+                    "TEMPTATION" => LimtoRoomType.Temptation,
+                    "EVENT" => LimtoRoomType.Event,
+                    _ => LimtoRoomType.Normal,
+                };
+            }
+        }
+    }
+
+    private static void PlaceByCalibratedMix(Rng rng, int section, List<RunRoom> free)
+    {
+        var mix = Calibration.TypeMixBySection.TryGetValue(section, out var m)
+            ? m
+            : Calibration.TypeMixBySection[5];
+        var weights = mix.Select(x => x.Weight).ToList();
+        foreach (var room in free)
+        {
+            var idx = rng.WeightedIndex(weights);
+            room.type = idx >= 0 ? mix[idx].Type : LimtoRoomType.Normal;
+        }
+    }
+
     private string? PickEnemySet(Rng rng, string roomType, int section)
     {
         var pool = _tables.EnemySetsFor(roomType, section);
@@ -552,46 +629,60 @@ public sealed class MapGenerator
         return pool.Count > 0 ? rng.Pick(pool) : null;
     }
 
-    private static int PickPackGrade(Rng rng, int section)
+    /// <summary>
+    /// Pack grade for a room, from `LimtoMapDials.GradeWeightsNormalBySegment` /
+    /// `GradeWeightsBySegment` (6 weights, one per grade 1..6). The measured per-section
+    /// marginal in <see cref="Calibration.PackGradeBySection"/> is the fallback and the gate:
+    /// s1 is ~66% grade 1, s5 is ~84% grade 3.
+    /// </summary>
+    private int PickPackGrade(Rng rng, int section, bool elite)
     {
+        var map = _tables.Dials.Map;
+        var table = elite && map.GradeWeightsBySegment.Count > 0
+            ? map.GradeWeightsBySegment
+            : map.GradeWeightsNormalBySegment;
+
+        var row = Math.Clamp(section - 1, 0, Math.Max(0, table.Count - 1));
+        if (table.Count > 0 && row < table.Count && table[row].Count > 0)
+        {
+            var idx = rng.WeightedIndex(table[row]);
+            if (idx >= 0) return idx + 1;
+        }
+
         var weights = Calibration.PackGradeBySection.TryGetValue(section, out var w)
             ? w
             : Calibration.PackGradeBySection[5];
-        var idx = rng.WeightedIndex(weights.Select(x => x.Weight).ToList());
-        return idx >= 0 ? weights[idx].Grade : 1;
+        var fallback = rng.WeightedIndex(weights.Select(x => x.Weight).ToList());
+        return fallback >= 0 ? weights[fallback].Grade : 1;
     }
 
     /// <summary>
-    /// Six packs per pack room (verified: `roomPacks` is always 6 on the wire). Keep counts
-    /// follow the captured pattern: `personalityKeep = ceil(personalityCards/3)`,
-    /// `egoKeep = ceil(egoCards/2)`, and the (cards,keep) combos land `selectCount` on 2 or 3
-    /// in the observed 80/20 split.
+    /// `RoomPackListSize` (6) packs per pack room — verified: `roomPacks` is always 6 on the
+    /// wire. Each pack's (cards,keep) quadruple comes from `LimtoPackDials.MixNormal` /
+    /// `MixElite` with the per-segment weight row, so `selectCount` lands on
+    /// `PackKeepNormal`+`egoKeep` = 2 or 3 exactly as captured.
     /// </summary>
-    private List<WireRoomPack> BuildPacks(Rng rng, int grade)
+    private List<WireRoomPack> BuildPacks(Rng rng, int grade, bool elite)
     {
         var defs = _tables.Catalog?.packDefinitionList ?? new List<PackDefinitionRow>();
+        var section = Math.Clamp(grade, 1, 5);
         var packs = new List<WireRoomPack>();
-        for (var i = 0; i < Calibration.RoomPackCount; i++)
+        for (var i = 0; i < Math.Max(1, _tables.Dials.Scenario.RoomPackListSize); i++)
         {
             var candidates = defs.Where(d => d.gradeList.Any(g => g.grade == grade)).ToList();
             if (candidates.Count == 0) candidates = defs;
             var def = candidates.Count > 0 ? rng.Pick(candidates) : null;
 
-            var shape = rng.WeightedIndex(new[] { 50, 30, 20 });
-            var (personalityCards, egoCards) = shape switch
-            {
-                1 => (5, 0),
-                2 => (5, 2),
-                _ => (3, 2),
-            };
+            var (personalityCards, personalityKeep, egoCards, egoKeep) =
+                _tables.PackMix(rng, section, elite);
             packs.Add(new WireRoomPack
             {
                 packId = def?.id ?? 101,
                 grade = grade,
                 personalityCards = personalityCards,
-                personalityKeep = (int)Math.Ceiling(personalityCards / 3.0),
+                personalityKeep = personalityKeep,
                 egoCards = egoCards,
-                egoKeep = (int)Math.Ceiling(egoCards / 2.0),
+                egoKeep = egoKeep,
             });
         }
         return packs;

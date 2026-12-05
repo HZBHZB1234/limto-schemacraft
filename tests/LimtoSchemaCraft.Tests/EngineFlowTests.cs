@@ -165,6 +165,7 @@ public class EngineFlowTests : IDisposable
             WireMoveResult r => r.state!,
             WireEndBattleResult r => r.state!,
             WireChoiceResult r => r.state!,
+            WireOutcomeResult r => r.state!,
             _ => throw new InvalidOperationException("unexpected result type " + reply.Result?.GetType().Name),
         };
     }
@@ -201,12 +202,16 @@ public class EngineFlowTests : IDisposable
                 });
                 var after = NextState(reply);
                 Assert.Equal(before + 1, after.section);
-                Assert.Equal(LimtoRunStatus.Explore, after.status);
+                // The reward's own `pack` opens a PACK choice next (1116/1116 captured
+                // transitions); the run returns to EXPLORE once that pack is resolved.
+                Assert.Equal(LimtoRunStatus.Choice, after.status);
+                Assert.Equal(LimtoChoiceKind.Pack, after.pending?.kind);
                 return;
             }
             state = NextState(await AdvanceAsync(state));
         }
-        Assert.Fail("never reached a section-boss reward");
+        Assert.Fail($"never reached a section-boss reward (ended at status {state.status}, "
+                    + $"section {state.section}, pending {state.pending?.kind ?? "-"})");
     }
 
     [SkippableFact]
