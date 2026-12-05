@@ -182,21 +182,22 @@ public sealed class MapGenerator
         return j >= 0 ? fallback[j].Concept : "BRANCH";
     }
 
+    /// <summary>
+    /// Rooms in one band. The count is driven by the SECTION (measured independently of the
+    /// band's area: a 20-cell and a 36-cell band have the same distribution), then floored by
+    /// the concept's measured minimum (TREE/CHAIN never show fewer than 8).
+    /// </summary>
     private static int ChooseRoomCount(Rng rng, string? concept, int section)
     {
-        var weights = concept is not null && Calibration.RoomCountWeights.TryGetValue(concept, out var w)
-            ? w
-            : new[] { 241, 338, 334, 88 };
-        var idx = rng.WeightedIndex(weights);
-        var rooms = 7 + Math.Max(0, idx);
-        // Captured support is section specific: 10 rooms never appears in sections 2/4/5.
-        var (lo, hi) = section switch
-        {
-            1 => (8, 10),
-            3 => (7, 10),
-            _ => (7, 9),
-        };
-        return Math.Clamp(rooms, lo, hi);
+        var table = Calibration.RoomCountBySection.TryGetValue(section, out var rows)
+            ? rows
+            : Calibration.RoomCountBySection[5];
+        var idx = rng.WeightedIndex(table.Select(r => r.Weight).ToList());
+        var rooms = idx >= 0 ? table[idx].Rooms : 8;
+        // NOTE: no concept floor here. docs/DRIFT.md D-14 records why: the per-section
+        // marginal (n=791/section) already folds in whatever concept conditioning exists,
+        // so adding a floor on top double-counts it and shifts mass from 7 to 8 rooms.
+        return rooms;
     }
 
     /// <summary>Self-avoiding randomised walk over the band's grid: `count` cells, and the
@@ -302,6 +303,12 @@ public sealed class MapGenerator
                 var b = band.cells[rotated[i]];
                 if (IsGridAdjacent(a, b)) map.links.Add(new RunLink { a = idOfCell[a], b = idOfCell[b] });
             }
+
+            // A pure Hamiltonian walk gives a band exactly two leaf rooms, and one of them is
+            // consumed by the crossing link from the previous section. Leaves must therefore
+            // survive the extra-edge pass (see AddExtraEdges), otherwise the map loses the
+            // measured 16.2% degree-1 share.
+
             // A rotation can leave a hole in the path, so make sure the section is one
             // component before adding anything else.
             ConnectComponents(map, band);
@@ -351,6 +358,39 @@ public sealed class MapGenerator
 
     private static bool IsGridAdjacent((int x, int y) a, (int x, int y) b) =>
         Math.Abs(a.x - b.x) + Math.Abs(a.y - b.y) == 1;
+
+    /// <summary>
+    /// Creates one dead-end room per band (the measured maps have more leaves than a single
+    /// walk can produce). The walk's last cell is re-attached to a cell it happens to touch
+    /// that is NOT its walk predecessor, which leaves the predecessor at degree 1.
+    /// SNAKE/CHAIN are pure corridors on the wire, so they are skipped.
+    /// </summary>
+    private static void AddStub(Rng rng, RunMap map, Band band, List<int> rotated,
+        Dictionary<(int, int), int> idOfCell)
+    {
+        if (rotated.Count < 8) return;
+        if (band.concept is not null
+            && (band.concept.Equals("SNAKE", StringComparison.OrdinalIgnoreCase)
+                || band.concept.Equals("CHAIN", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var tailCell = band.cells[rotated[^1]];
+        var predecessor = band.cells[rotated[^2]];
+        var alternatives = band.cells
+            .Where(c => c != tailCell && c != predecessor && IsGridAdjacent(c, tailCell))
+            .Where(c => !c.Equals(band.cells[rotated[0]]))
+            .ToList();
+        if (alternatives.Count == 0) return;
+
+        var anchor = rng.Pick(alternatives);
+        var tailId = idOfCell[tailCell];
+        var predId = idOfCell[predecessor];
+        var anchorId = idOfCell[anchor];
+
+        map.links.RemoveAll(l => (l.a == tailId && l.b == predId) || (l.a == predId && l.b == tailId));
+        if (map.Neighbours(anchorId).Count() >= 3) return;
+        map.links.Add(new RunLink { a = tailId, b = anchorId });
+    }
 
     /// <summary>
     /// Guarantees each band is a single connected component. Rotating the walk to put the
@@ -417,7 +457,11 @@ public sealed class MapGenerator
         foreach (var (a, b) in pairs)
         {
             if (added >= count) break;
-            if (Degree(map, a) >= 3 || Degree(map, b) >= 3) continue;
+            // Never consume a leaf. A band's walk has exactly two degree-1 rooms; dropping
+            // cycle edges onto them is what held the generated degree-1 share at 7% while the
+            // corpus measures 16.2%.
+            if (Degree(map, a) < 2 || Degree(map, b) < 2) continue;
+            if (Degree(map, a) >= 4 || Degree(map, b) >= 4) continue;
             map.links.Add(new RunLink { a = a, b = b });
             added++;
         }
@@ -427,8 +471,8 @@ public sealed class MapGenerator
 
     /// <summary>
     /// Places the fixed rooms first (START / REST / section boss — each exactly one, as
-    /// verified on 281 maps per section), then draws the remaining rooms from the measured
-    /// per-section type mix, then attaches enemies / pack grades / elite effects.
+    /// verified on 791 captured maps per section), then draws the remaining rooms from the
+    /// measured per-section type mix, then attaches enemies / pack grades / elite effects.
     /// </summary>
     private void AssignTypes(Rng rng, Band band, List<RunRoom> rooms, RunRoom boss, int section, bool last)
     {

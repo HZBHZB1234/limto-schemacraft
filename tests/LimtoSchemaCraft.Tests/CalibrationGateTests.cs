@@ -1,0 +1,154 @@
+using System.Text.Json;
+using LimtoSchemaCraft.Game;
+using LimtoSchemaCraft.Gen;
+using LimtoSchemaCraft.Wire;
+
+namespace LimtoSchemaCraft.Tests;
+
+/// <summary>
+/// Distribution gate: our generator against the measured corpus.
+///
+/// `data/calibration.json` is produced by tools/limto_calibrate.py from the local capture
+/// corpus (never shipped with the plugin, never read at runtime). The tolerances are the
+/// documented ones from docs/GENERATOR-SPEC.md §6; tightening them is a deliberate change,
+/// and a metric that cannot pass must be written up in docs/DRIFT.md rather than waved
+/// through by widening the number here.
+/// </summary>
+public class CalibrationGateTests
+{
+    private const int Samples = 600;
+
+    private static JsonElement LoadCalibration()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "calibration.json");
+        Skip.IfNot(File.Exists(path), "data/calibration.json missing (run tools/limto_calibrate.py)");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.Clone();
+    }
+
+    private static List<RunMap> Generate(int count)
+    {
+        var bundle = TestData.RequireBundle();
+        var generator = new MapGenerator(bundle);
+        var maps = new List<RunMap>(count);
+        for (var seed = 10_000; seed < 10_000 + count; seed++) maps.Add(generator.Generate(new Rng(seed)));
+        return maps;
+    }
+
+    private static double Pct(int count, int total) => total == 0 ? 0 : 100.0 * count / total;
+
+    [SkippableFact]
+    public void RoomsPerSectionMatchesTheCorpus()
+    {
+        var calibration = LoadCalibration();
+        var maps = Generate(Samples);
+        var failures = new List<string>();
+
+        for (var section = 1; section <= 5; section++)
+        {
+            var buckets = calibration.GetProperty("rooms_per_section").GetProperty(section.ToString());
+            var measuredTotal = buckets.EnumerateObject().Sum(p => p.Value.GetInt32());
+            var generated = maps
+                .GroupBy(m => m.rooms.Count(r => r.section == section))
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            foreach (var bucket in buckets.EnumerateObject())
+            {
+                var rooms = int.Parse(bucket.Name);
+                var want = Pct(bucket.Value.GetInt32(), measuredTotal);
+                var got = Pct(generated.GetValueOrDefault(rooms), maps.Count);
+                if (Math.Abs(want - got) > Calibration.RoomCountTolerancePp)
+                    failures.Add($"s{section} {rooms} rooms: corpus {want:F1}% vs generated {got:F1}%");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
+    [SkippableFact]
+    public void RoomTypeMixMatchesTheCorpus()
+    {
+        var calibration = LoadCalibration();
+        var maps = Generate(Samples);
+        var fixedTypes = new HashSet<string>
+        {
+            LimtoRoomType.Rest, LimtoRoomType.SectionBoss, LimtoRoomType.FinalBoss, LimtoRoomType.Start,
+        };
+        var failures = new List<string>();
+
+        for (var section = 1; section <= 5; section++)
+        {
+            var buckets = calibration.GetProperty("room_type").GetProperty(section.ToString());
+            var corpusDraw = new Dictionary<string, int>();
+            foreach (var bucket in buckets.EnumerateObject())
+            {
+                if (fixedTypes.Contains(bucket.Name)) continue;
+                corpusDraw[bucket.Name] = bucket.Value.GetInt32();
+            }
+            var corpusTotal = corpusDraw.Values.Sum();
+
+            var generated = maps
+                .SelectMany(m => m.rooms)
+                .Where(r => r.section == section && !fixedTypes.Contains(r.type))
+                .GroupBy(r => r.type)
+                .ToDictionary(g => g.Key, g => g.Count());
+            var generatedTotal = generated.Values.Sum();
+            if (generatedTotal == 0 || corpusTotal == 0) continue;
+
+            foreach (var (type, count) in corpusDraw)
+            {
+                var want = Pct(count, corpusTotal);
+                var got = Pct(generated.GetValueOrDefault(type), generatedTotal);
+                if (Math.Abs(want - got) > Calibration.TypeMixTolerancePp)
+                    failures.Add($"s{section} {type}: corpus {want:F1}% vs generated {got:F1}%");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
+    [SkippableFact]
+    public void LinkDegreeDistributionMatchesTheCorpus()
+    {
+        var calibration = LoadCalibration();
+        var maps = Generate(Samples);
+
+        var corpus = calibration.GetProperty("link_degree").GetProperty("fractions");
+        var degree = new Dictionary<int, int>();
+        foreach (var map in maps)
+        {
+            foreach (var room in map.rooms)
+            {
+                var neighbours = map.Neighbours(room.id).Count();
+                degree[neighbours] = degree.GetValueOrDefault(neighbours) + 1;
+            }
+        }
+        var total = degree.Values.Sum();
+
+        var failures = new List<string>();
+        foreach (var bucket in corpus.EnumerateObject())
+        {
+            var want = bucket.Value.GetDouble() * 100.0;
+            var got = Pct(degree.GetValueOrDefault(int.Parse(bucket.Name)), total);
+            if (Math.Abs(want - got) > Calibration.LinkDegreeTolerancePp)
+                failures.Add($"degree {bucket.Name}: corpus {want:F1}% vs generated {got:F1}%");
+        }
+        // Anything above degree 4 never appears on the wire.
+        Assert.False(degree.ContainsKey(5), "generated a room with degree >= 5");
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
+    [SkippableFact]
+    public void EveryMetricUsedForGatingHasEnoughSamples()
+    {
+        var calibration = LoadCalibration();
+        foreach (var metric in calibration.GetProperty("confidence").EnumerateObject())
+        {
+            var samples = metric.Value.GetProperty("samples").GetInt32();
+            var floor = metric.Value.GetProperty("floor").GetInt32();
+            var gating = metric.Value.GetProperty("gating").GetBoolean();
+            Assert.True(gating == (samples >= floor),
+                $"{metric.Name}: gating flag does not match samples {samples} vs floor {floor}");
+        }
+    }
+}

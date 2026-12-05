@@ -23,4 +23,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The measured corpus baseline; produced by tools/limto_calibrate.py and committed. -->
+    <None Include="..\..\data\calibration.json" Link="calibration.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

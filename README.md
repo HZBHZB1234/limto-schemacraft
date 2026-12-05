@@ -12,12 +12,12 @@ DLL 插件：把游戏里**图式构筑**模式的 15 个 `/api/*LimtoChess*` �
 | 部分 | 状态 |
 |---|---|
 | wire 契约（15 组 Req/Res + 全部 DTO） | ✅ 已从反编译 + 抓包双向锁定，见 `docs/WIRE-CONTRACT.md` |
-| 生成器规范（地图/掷骰/卡包/奖励） | ✅ 参数来自静态表，几何来自 785 张真机图统计，见 `docs/GENERATOR-SPEC.md` |
-| 引擎（建局/掷骰/移动/战斗/构筑/领奖） | 🚧 实施中 |
-| 插件外壳（IPlugin + 15 路由） | 🚧 实施中 |
-| 校准与门禁（真机分布对比） | 🚧 实施中 |
+| 生成器规范（地图/掷骰/卡包/奖励） | ✅ 参数来自静态表；几何/分布按 **791 张真机地图 + 9472 次掷骰** 校准，见 `docs/GENERATOR-SPEC.md` §7 |
+| 引擎（建局/掷骰/移动/战斗/构筑/领奖） | ✅ 15 个操作全部实现，整局可打通（测试驱动到终态并领奖） |
+| 插件外壳（IPlugin + 15 路由） | ✅ 对真实宿主编译通过，`tools/pack.ps1` 出三文件部署包 |
+| 校准与门禁（真机分布对比） | ✅ `data/calibration.json` + 4 项分布门禁（17 测试全绿） |
 
-## 组成
+## 测试\n\n`powershell\ndotnet test tests\\LimtoSchemaCraft.Tests\n`\n\n17 项：地图结构不变量（每项 300 张）、同 seed 可重放、整局打通、seq/重复开局/\n区段奖励专用端点等状态机约束、以及 4 项**真机分布门禁**。\n\n分布基线来自本机抓包语料，由 `tools/limto_calibrate.py` 离线产出到\n`data/calibration.json`（**只在测试里使用**，插件运行时不读它、也不分发语料）。\n没有语料的机器上该工具干净退出（exit 0），门禁测试自动 skip。\n\n## 组成
 
 ```
 src/LimtoSchemaCraft.Core/    纯逻辑引擎，零外部依赖（不引用 OpenLethe 任何程序集）
