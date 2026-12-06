@@ -62,6 +62,18 @@ try {
     $asset = Join-Path $repoRoot ("artifacts\limto-schemacraft-{0}.zip" -f $version)
     $notes = Join-Path $repoRoot ("docs\RELEASE-{0}.md" -f $tag)
 
+    # Native stderr becomes a terminating error under $ErrorActionPreference = "Stop", and both
+    # `gh repo view` and `gh release view` use a non-zero exit to mean "does not exist yet".
+    function Test-GhQuiet([scriptblock]$probe) {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $probe *> $null
+            return ($LASTEXITCODE -eq 0)
+        }
+        finally { $ErrorActionPreference = $previous }
+    }
+
     Invoke-Step "GitHub repo + remote" {
         gh auth status | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "gh is not authenticated - run: gh auth login" }
@@ -70,8 +82,7 @@ try {
         $owner = if ($Owner) { $Owner } else { (gh api user --jq .login).Trim() }
         $slug = "$owner/$Repo"
         Write-Host "   repository: $slug"
-        gh repo view $slug --json name 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
+        if (-not (Test-GhQuiet { gh repo view $slug --json name })) {
             $visibility = if ($Private) { "--private" } else { "--public" }
             gh repo create $slug $visibility --source . --remote origin `
                 --description "SchemaCraft (Limtochess) run server plugin for OpenLethe / PortableLethe"
@@ -95,8 +106,7 @@ try {
 
     Invoke-Step "release $tag" {
         if (-not (Test-Path $notes)) { throw "missing release notes: $notes" }
-        gh release view $tag 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
+        if (Test-GhQuiet { gh release view $tag }) {
             gh release upload $tag $asset ($asset + ".sha256") --clobber
         }
         else {
