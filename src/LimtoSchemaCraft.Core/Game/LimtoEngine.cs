@@ -104,14 +104,21 @@ public sealed class LimtoEngine
         var snap = await _store.LoadAsync(ct).ConfigureAwait(false);
         RolloverDay(snap);
         if (snap.run is not null) return Reply.Fail(LimtoError.RunExists, "run already in progress");
-        if (snap.record.autoSelectChanceLeft <= 0)
-            return Reply.Fail(LimtoError.InvalidState, "no automatic rolls left today");
+
+        // The client gates the reroll button on `LimtoScenarioAutoRolls.Available()` =
+        // autoSelectChanceLeft + autoSelectBonusCount, so both pools have to be spendable: the
+        // daily rolls first, then the bonus rolls a cleared run grants. Refusing while bonus is
+        // still positive is exactly what made the button look dead.
+        if (snap.record.autoSelectChanceLeft + snap.record.autoSelectBonusCount <= 0)
+            return Reply.Fail(LimtoError.InvalidState, "no automatic rolls left");
 
         var rng = new Rng((ulong)Environment.TickCount64 ^ (ulong)snap.record.decks.Count);
         var picks = PickStarterPersonalities(rng, 4);
         if (picks.Count == 0) return Reply.Fail(LimtoError.ConfigError, "no personalities in static data");
 
-        snap.record.autoSelectChanceLeft--;
+        if (snap.record.autoSelectChanceLeft > 0) snap.record.autoSelectChanceLeft--;
+        else snap.record.autoSelectBonusCount--;
+
         var deck = new WireAutoSelectDeck
         {
             deckId = snap.record.decks.Count == 0 ? 1 : snap.record.decks.Max(d => d.deckId) + 1,
@@ -782,13 +789,16 @@ public sealed class LimtoEngine
         if (run.status == LimtoRunStatus.EndClear) snap.record.clearCount++;
         snap.record.bestSection = Math.Max(snap.record.bestSection, reached);
 
-        // `autoSelectBonusCount` is recomputed per run from progress, not accumulated:
-        // the corpus shows 1 / 2 / 3 for runs that reached section 1 / 2 / 5.
+        // Bonus automatic rolls are a *separate* counter from the daily three, never added to
+        // it: captured states show the pair (chanceLeft, bonus) as (3,0), (2,1), (1,2), (0,3),
+        // i.e. `chanceLeft + bonus` is what the button offers, and 5-roll sessions consume the
+        // bonus down (1 -> 0) while chanceLeft stays 0. The amount grows with progress: the
+        // corpus grants 1 / 2 / 3 bonus rolls for 1 / 2 / 3+ cleared segments.
         var clearedSegments = Math.Clamp(run.bossWinCount, 0, SectionCount);
-        snap.record.autoSelectBonusCount = Math.Min(
-            Math.Max(0, _tables.Dials.Scenario.AutoFormationBonusMax), 1 + clearedSegments);
-        snap.record.autoSelectChanceLeft =
-            Math.Max(0, _tables.Dials.Scenario.AutoFormationRollsPerDay) + snap.record.autoSelectBonusCount;
+        var granted = Math.Min(
+            Math.Max(0, _tables.Dials.Scenario.AutoFormationBonusMax), clearedSegments);
+        snap.record.autoSelectBonusCount =
+            Math.Max(snap.record.autoSelectBonusCount, granted);
         snap.run = null;
 
         await _rewards.GrantAsync(rewards, ct).ConfigureAwait(false);
@@ -833,7 +843,16 @@ public sealed class LimtoEngine
         var today = _clock().UtcDateTime.ToString("yyyy-MM-dd");
         if (snap.record.day == today) return;
         snap.record.day = today;
-        snap.record.autoSelectChanceLeft = 3 + snap.record.autoSelectBonusCount;
+
+        // The daily pool is `AutoFormationRollsPerDay` again; bonus rolls are a separate
+        // counter that is *not* folded in (the corpus shows `chanceLeft + bonus` as the
+        // available total, e.g. 0/3, 2/1, 1/2).
+        snap.record.autoSelectChanceLeft =
+            Math.Max(0, _tables.Dials.Scenario.AutoFormationRollsPerDay);
+
+        // `autoSelectPreview.decks` is today's batch of rolls: the corpus starts again at
+        // deckId 1 once the batch is new, so a stale list must not survive the day.
+        snap.record.decks.Clear();
     }
 
     private static bool IsEnded(int status) =>
@@ -869,10 +888,13 @@ public sealed class LimtoEngine
     private static List<int> PickFromDecks(RunRecord record, int deckId)
     {
         if (record.decks.Count == 0) return new List<int>();
+        // A deckId that is no longer in the list (a new day cleared the batch, or the client
+        // kept an old one) must fall back to the newest deck rather than to a random lineup —
+        // silently starting something the player did not choose looks like the picker is broken.
         var deck = deckId > 0
-            ? record.decks.FirstOrDefault(d => d.deckId == deckId)
+            ? record.decks.FirstOrDefault(d => d.deckId == deckId) ?? record.decks[^1]
             : record.decks[^1];
-        return deck?.personalityIds.ToList() ?? new List<int>();
+        return deck.personalityIds.ToList();
     }
 
     private List<WireSinnerSlot> BuildRoster(Rng rng, List<int> personalityIds, int sync)

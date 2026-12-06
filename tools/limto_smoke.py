@@ -87,9 +87,16 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
         client.call("AcquireLimtoChessReward",
                     {"runningId": 1, "seq": acquire_state["seq"]})
 
-    auto = client.call("RollLimtoChessAutoSelect", {"runningId": 1})
-    print(f"  autoselect: chanceLeft={auto['autoSelectChanceLeft']} "
-          f"personalities={len(auto['autoSelectPreview'].get('personalityIds') or [])}")
+    # The automatic starter deck is optional: with both pools empty (3 daily + granted bonus)
+    # the roll is legitimately refused, and the client then just starts without a reroll.
+    try:
+        auto = client.call("RollLimtoChessAutoSelect", {"runningId": 1})
+        print(f"  autoselect: chanceLeft={auto['autoSelectChanceLeft']} "
+              f"bonus={auto['autoSelectBonusCount']} "
+              f"personalities={len(auto['autoSelectPreview'].get('personalityIds') or [])}")
+    except SystemExit:
+        client.calls.pop()
+        print("  autoselect: refused (no rolls left) — starting without a reroll")
 
     started = client.call("StartLimtoChess", {
         "runningId": 1, "startPersonalityIds": [], "isAutoSelect": True, "deckId": 1,

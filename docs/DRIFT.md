@@ -252,3 +252,38 @@
 2. **阶段解锁要跨局持久化**：`bossStageUnlocked` 现在写进账号记录（阶段 2 由阶段 1 的解锁
    选项开，阶段 3 由清掉 BLACKCLOUD 开），否则第二次启动后再也遇不到阶段 2/3 事件房，
    `LERUSE` 这条最终 Boss 路线就等于不存在。
+
+---
+
+## D-20 · 「无法刷新随机编队」—— 已修（bonus 次数以前不可消耗）
+
+**现象**：开始界面点「刷新随机编队」没有反应（按钮可点、点了不换编队）。
+
+**根因**：随机编队有**两个**次数池，我们只认了第一个。
+
+* 客户端 `LimtoScenarioAutoRolls.Available() = Remaining() + Bonus()`
+  = `LimtoOnlineRun.AutoSelectChanceLeft + AutoSelectBonusCount` —— 两个都是服务端下发的
+  静态字段，按钮的可点条件就是这个和 > 0。
+* 线上语料显示它们是**两个独立计数**：`(chanceLeft, bonus)` 出现过 `(3,0) (2,1) (1,2) (0,3)`
+  以及 `(0,0)`，即"当天还剩几次" + "通关奖励额外给的几次"。一次 5 连刷的会话里
+  `chanceLeft` 始终是 0，而 `bonus` 从 1 → 0、下一批 2 → 1 → 0 逐次递减 —— **bonus 是可消耗的**。
+* 我们当时：`RollAutoSelectAsync` 在 `autoSelectChanceLeft <= 0` 时直接返回
+  `59021 no automatic rolls left`，**从不消耗 bonus**；而且 `Acquire` 把 bonus 加进了
+  `chanceLeft`（`chanceLeft = 3 + bonus`，实测出现 `chanceLeft = 6`）。
+  结果就是：玩家刷完 3 次后，客户端显示"还有 bonus 次、按钮可点"，点下去服务端报错，
+  编队不变 —— 正是"无法刷新"。
+
+**修复**（证据见语料，逐条可查）：
+
+| 项目 | 现在 |
+|---|---|
+| 可用次数 | `autoSelectChanceLeft + autoSelectBonusCount > 0` 才允许，否则 `InvalidState` |
+| 消耗顺序 | 先扣 daily，daily 为 0 再扣 bonus（与 5 连刷会话一致） |
+| 每日重置 | `RolloverDay` 只把 daily 重置为 `AutoFormationRollsPerDay`（3），**不再把 bonus 加进去** |
+| bonus 授予 | 领奖时 `bonus = max(现在, min(AutoFormationBonusMax, 通关 Boss 数))`，只增不减 |
+| `autoSelectPreview.decks` | 跨天清空（语料里新批次又从 `deckId 1` 开始），不再无限累积 |
+| `deckId` 失效 | 客户端带了个已不存在的 `deckId` 时退回**最新一队**，不再退回随机的另一队 |
+
+**未解**：bonus 的授予曲线仍是我们从 `bestSection` 相关性命中的近似
+（通关 1/2/3+ 段 → 1/2/3 次），`AutoFormationBonusByClearedSegment = [0,2,2,3,3,3]`
+按 `bossWins` 索引与实测对不上（`bossWins = 1` 时语料只给 1 次，表给 2 次）。

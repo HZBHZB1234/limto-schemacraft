@@ -537,6 +537,89 @@ public class MechanicsTests : IDisposable
         Assert.True(checkedPacks > 0, "no pack with its own pool was opened");
     }
 
+    // ── automatic starter deck: daily rolls + bonus rolls ─────────────────────
+
+    [SkippableFact]
+    public async Task AutoSelectSpendsTheDailyRollsThenTheBonusRolls()
+    {
+        var dials = TestData.RequireBundle().Dials.Scenario;
+        var perDay = Math.Max(0, dials.AutoFormationRollsPerDay);
+        Assert.True(perDay > 0, "the sheet grants no daily automatic rolls");
+
+        var start = As<WireGetInfoResult>(await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
+        Assert.Equal(perDay, start.autoSelectChanceLeft);
+        Assert.Equal(0, start.autoSelectBonusCount);
+
+        // Roll until the daily pool is gone; the count must come from the sheet, not a literal.
+        for (var i = 0; i < perDay; i++)
+        {
+            var rolled = As<WireRollAutoSelectResult>(
+                await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 }));
+            Assert.Equal(perDay - i - 1, rolled.autoSelectChanceLeft);
+            Assert.Equal(0, rolled.autoSelectBonusCount);
+            Assert.Equal(4, rolled.autoSelectPreview.personalityIds.Count);
+        }
+
+        // Nothing left: the client's Available() is 0 too, so refusing is correct here.
+        var refused = await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 });
+        Assert.False(refused.Ok);
+
+        // A cleared run grants bonus rolls, and those must be spendable while the daily pool
+        // stays empty — that is the case the button used to die on.
+        var state = await StartRunAsync();
+        for (var step = 0; step < 4000 && state.status is LimtoRunStatus.Explore
+                 or LimtoRunStatus.MoveSelect or LimtoRunStatus.InBattle
+                 or LimtoRunStatus.Choice; step++)
+            state = NextState(await AdvanceAsync(state));
+        As<WireAcquireResult>(await _engine.AcquireRewardAsync(
+            new ReqAcquireReward { runningId = 1, seq = state.seq }));
+
+        var after = As<WireGetInfoResult>(await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
+        Assert.Equal(0, after.autoSelectChanceLeft);
+        Assert.True(after.autoSelectBonusCount > 0,
+            "a cleared run granted no bonus automatic rolls");
+        Assert.True(after.autoSelectBonusCount <= Math.Max(0, dials.AutoFormationBonusMax),
+            $"bonus {after.autoSelectBonusCount} exceeds AutoFormationBonusMax");
+
+        var bonus = after.autoSelectBonusCount;
+        for (var i = 0; i < bonus; i++)
+        {
+            var rolled = As<WireRollAutoSelectResult>(
+                await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 }));
+            Assert.Equal(0, rolled.autoSelectChanceLeft);
+            Assert.Equal(bonus - i - 1, rolled.autoSelectBonusCount);
+        }
+
+        // Both pools are empty now, and only now may the roll be refused.
+        var exhausted = await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 });
+        Assert.False(exhausted.Ok);
+        Assert.Equal(LimtoError.InvalidState, exhausted.ErrorCode);
+    }
+
+    [SkippableFact]
+    public async Task StartingWithAStaleDeckIdUsesTheNewestDeck()
+    {
+        var first = As<WireRollAutoSelectResult>(
+            await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 }));
+        var second = As<WireRollAutoSelectResult>(
+            await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 }));
+        var newest = second.autoSelectPreview.personalityIds;
+
+        // deckId 999 was never rolled: the run must use the newest deck, not a fresh random roll.
+        var started = As<WireStartResult>(await _engine.StartAsync(new ReqStart
+        {
+            runningId = 1, isAutoSelect = true, deckId = 999,
+            startPersonalityIds = new List<int>(),
+        }));
+        var roster = started.run!.state!.sinners
+            .Where(s => s.personalityId != 0)
+            .Select(s => s.personalityId)
+            .ToList();
+        Assert.Equal(newest.Count, roster.Count);
+        Assert.All(roster, id => Assert.Contains(id, newest));
+        _ = first;
+    }
+
     // ── boss progression (D-16) ───────────────────────────────────────────────
 
     [SkippableFact]
