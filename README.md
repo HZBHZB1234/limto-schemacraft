@@ -88,20 +88,25 @@ PortableLethe 检出时依然可用。
 
 ## 部署
 
-把 `artifacts/plugin/` 整个目录拷到服务端内容根下的 `plugins\limto-schemacraft\`：
+宿主按 BepInEx 语义加载插件：把 `artifacts/plugin/` 里的 dll **丢进服务端插件目录**就完成安装，
+不需要清单文件。建议仍放在一个子目录里，纯粹为了好卸载（扫描是递归的）：
 
 ```
-<OpenLethe content root>/
+<server home>/                 ← PortableLethe\server（框架启动，插件根默认就是这里）
   plugins/
-    limto-schemacraft/
-      plugin.json
+    limto-schemacraft/         ← 可选的分类子目录
       OpenLethe.LimtoSchemaCraft.dll
+      LimtoSchemaCraft.Core.dll
 ```
 
-服务端启动时 `PluginLoader` 会加载它并把 15 条路由挂在 `app.Run()` 之前。
-加载失败只写 `logs/plugins/limto-schemacraft.log` 并跳过，不影响其它功能。
+服务端启动时会递归扫 `plugins\**\*.dll`，把每个 `IPlugin` 实例化并在 `app.Run()` 之前挂 15 条路由。
+加载失败只写 `plugins` 所在内容根的 `logs/plugins/<dll 文件名>.log` 并跳过，不影响其它功能。
+`LimtoSchemaCraft.Core.dll` 没有实现 `IPlugin`，会被记一行 "no IPlugin implementation, skipped" ——
+这是正常的，它是插件的私有依赖。
 
-`tools/install.ps1` 做这件事。
+`tools/install.ps1` 做这件事（`-ServerHome` 指向 `PortableLethe\server`）。
+
+升级服务端不会带走插件：框架只替换包内文件，`plugins\`、`data\`、`logs\` 三个目录保留。
 
 ## 配置
 
@@ -110,7 +115,7 @@ PortableLethe 检出时依然可用。
 | 变量 | 默认 | 用途 |
 |---|---|---|
 | `STATIC_DATA_DIR` | `<contentRoot>/static` | 静态表根；插件读 `StaticData/static-data/schema-craft*/` |
-| `LIMTO_DATA_DIR` | `<contentRoot>/data/limto` | 局状态与记录（单用户、JSON、原子写） |
+| `LIMTO_DATA_DIR` | `<contentRoot>/data/limto` | 局状态与记录（单用户、JSON、原子写；`data\` 在服务端升级时保留） |
 | `LIMTO_UNLOCK_ENTRANCE` | `1` | 是否在 `LoadUserDataAll` 之外自行兜底解锁（默认不需要，见下） |
 
 入口门槛不需要插件处理：客户端要求解锁码 110，而宿主 `LoadUserDataAll` 的

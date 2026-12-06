@@ -1,9 +1,10 @@
-﻿# Copy the packed plugin into an OpenLethe server tree.
+# Copy the packed plugin into an OpenLethe server tree.
 #
-#   powershell -File tools\install.ps1 -ServerHome "E:\...\PortableLethe\LimbusPrivate\server"
+#   powershell -File tools\install.ps1 -ServerHome "E:\...\PortableLethe\server"
 #
-# The host loads plugins/<id>/plugin.json + the assembly before Build() and maps the routes
-# after Build(), so a restart of the server process is all that is needed.
+# The host scans plugins\ recursively for *.dll and instantiates every IPlugin it finds before
+# Build(), then maps the routes after it, so restarting the server process is all that is
+# needed. No manifest file: the sub-directory below is only there to make uninstalling easy.
 
 [CmdletBinding()]
 param(
@@ -36,4 +37,4 @@ Get-ChildItem $PluginDir -File | ForEach-Object {
 
 Write-Host ""
 Write-Host "Restart the OpenLethe server process to load the plugin."
-Write-Host "Check <ServerHome>\logs\plugins\limto-schemacraft.log for 'endpoints mapped'."
+Write-Host "Check <ServerHome>\logs\plugins\OpenLethe.LimtoSchemaCraft.dll.log for 'endpoints mapped'."

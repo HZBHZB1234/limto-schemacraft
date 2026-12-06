@@ -1,4 +1,4 @@
-﻿# Build the deployable plugin folder: artifacts\plugin\
+# Build the deployable plugin folder: artifacts\plugin\
 #
 #   powershell -File tools\pack.ps1 [-Configuration Release]
 #
@@ -40,7 +40,6 @@ if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 foreach ($file in $required) { Copy-Item (Join-Path $bin $file) $OutDir }
-Copy-Item (Join-Path $repo "src\LimtoSchemaCraft.Plugin\plugin.json") $OutDir
 
 Write-Host ""
 Write-Host "packed: $OutDir"
