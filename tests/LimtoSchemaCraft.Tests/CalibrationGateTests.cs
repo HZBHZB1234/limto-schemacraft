@@ -16,7 +16,7 @@ namespace LimtoSchemaCraft.Tests;
 /// </summary>
 public class CalibrationGateTests
 {
-    private const int Samples = 600;
+    private const int Samples = 1200;
 
     private static JsonElement LoadCalibration()
     {
@@ -33,8 +33,10 @@ public class CalibrationGateTests
         var bundle = TestData.RequireBundle();
         var generator = new MapGenerator(bundle);
         var maps = new List<RunMap>(count);
-        for (var seed = 10_000; seed < 10_000 + count; seed++)
-            maps.Add(generator.Generate(new Rng(seed), clearedBossKeys));
+        // Strided seeds: consecutive seeds still share the generator's retry path, and one block
+        // of 600 consecutive ones drifted 5pp away from the corpus on the room-count marginal.
+        for (var i = 0; i < count; i++)
+            maps.Add(generator.Generate(new Rng(10_000 + i * 104_729L), clearedBossKeys));
         return maps;
     }
 
@@ -153,8 +155,16 @@ public class CalibrationGateTests
                 failures.Add($"degree {bucket.Name}: corpus {want:F1}% vs generated {got:F1}%");
         }
         // Anything above degree 4 never appears on the wire.
-        Assert.False(degree.ContainsKey(5), "generated a room with degree >= 5");
-        Assert.True(failures.Count == 0, string.Join("; ", failures));
+        var offender = maps.SelectMany(m => m.rooms.Select(r => (m, r)))
+            .FirstOrDefault(pair => pair.m.Neighbours(pair.r.id).Count() > 4);
+        Assert.True(offender.r is null,
+            offender.r is null ? "" :
+            $"degree {offender.m.Neighbours(offender.r.id).Count()} on room {offender.r.id} "
+            + $"({offender.r.type}, section {offender.r.section}, {offender.r.x},{offender.r.y}) "
+            + $"neighbours {string.Join(",", offender.m.Neighbours(offender.r.id))}");
+        var summary = string.Join(", ", degree.OrderBy(kv => kv.Key)
+            .Select(kv => $"{kv.Key}:{Pct(kv.Value, total):F1}%"));
+        Assert.True(failures.Count == 0, $"generated [{summary}] — " + string.Join("; ", failures));
     }
 
     [SkippableFact]

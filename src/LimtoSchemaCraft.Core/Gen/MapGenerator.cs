@@ -58,6 +58,10 @@ public sealed class MapGenerator
         public List<int> roomIds = new();
         public int entryRoomId;
         public int bossRoomId;
+        /// <summary>Dead-end cells hung off the spine; counted inside the section's room budget.</summary>
+        public int stubCount;
+        /// <summary>Cells picked for those dead ends (grid-adjacent to the spine).</summary>
+        public List<(int x, int y)> stubCells = new();
     }
 
     /// <summary>Account-level boss clears, so `SectionRules.BOSS_EVENT` conditions can be
@@ -79,16 +83,74 @@ public sealed class MapGenerator
             var bands = TryLayout(rng);
             if (bands is null) continue;
             var map = FillContents(rng, bands);
-            if (map is not null)
+            if (map is not null && IsValid(map))
             {
                 PlaceBossEvent(rng, map);
                 return map;
             }
         }
 
-        // Deterministic last resort: a straight shelf pack. Never expected to run, but a
-        // run must always be startable — returning null here would 500 the player.
-        return FillContents(rng, ShelfLayout())!;
+        // A run must always be startable, so fall back to a straight shelf pack — prepared and
+        // validated like any other layout, and only unvalidated as the very last resort.
+        for (var i = 0; i < 60; i++)
+        {
+            var map = FillContents(rng, ShelfLayout(rng));
+            if (map is null || !IsValid(map)) continue;
+            PlaceBossEvent(rng, map);
+            return map;
+        }
+        return FillContents(rng, ShelfLayout(rng))!;
+    }
+
+    /// <summary>
+    /// The structural invariants measured on the corpus: every room typed, degree <= 4, the map
+    /// connected, each section inside its room-count support, and the boss the deepest room of
+    /// its own section (with REST next to it).
+    /// </summary>
+    private static bool IsValid(RunMap map)
+    {
+        if (map.rooms.Count == 0) return false;
+        if (map.rooms.Any(r => r.type is null)) return false;
+        if (map.rooms.Any(r => map.Neighbours(r.id).Count() is 0 or > 4)) return false;
+        if (!MapConnected(map)) return false;
+        if (map.sectionBossRoomIds.Count != SectionCount) return false;
+
+        for (var section = 1; section <= SectionCount; section++)
+        {
+            var rooms = map.rooms.Where(r => r.section == section).ToList();
+            if (rooms.Count == 0) return false;
+            var support = Calibration.RoomCountSupport.TryGetValue(section, out var range)
+                ? range
+                : Calibration.RoomCountSupport[5];
+            if (!support.Contains(rooms.Count)) return false;
+
+            var ids = rooms.Select(r => r.id).ToHashSet();
+            var start = rooms.OrderBy(r => r.depth).ThenBy(r => r.id).First().id;
+            var dist = new Dictionary<int, int> { [start] = 0 };
+            var queue = new Queue<int>();
+            queue.Enqueue(start);
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                foreach (var next in map.Neighbours(cur))
+                {
+                    if (!ids.Contains(next) || dist.ContainsKey(next)) continue;
+                    dist[next] = dist[cur] + 1;
+                    queue.Enqueue(next);
+                }
+            }
+            if (dist.Count != rooms.Count) return false;
+
+            var bossId = map.sectionBossRoomIds[section - 1];
+            var bossDepth = dist.GetValueOrDefault(bossId, -1);
+            var maxDepth = dist.Count == 0 ? -1 : dist.Values.Max();
+            if (bossDepth != maxDepth) return false;
+
+            // REST is the boss's neighbour, as in every captured section.
+            var rest = rooms.FirstOrDefault(r => r.type == LimtoRoomType.Rest);
+            if (rest is null || !map.Neighbours(bossId).Contains(rest.id)) return false;
+        }
+        return true;
     }
 
     // ── step 1: LAYOUT_SECTION_BANDS ──────────────────────────────────────────
@@ -130,19 +192,21 @@ public sealed class MapGenerator
         for (var i = 0; i < bands.Count; i++)
         {
             var b = bands[i];
-            b.concept = PickConcept(rng);
-            b.cells = BuildCells(rng, b, ChooseRoomCount(rng, b.concept, i + 1));
-            if (b.cells.Count < 7) return null;
+            if (!PrepareBand(rng, b, i + 1)) return null;
         }
         return bands;
     }
 
-    private static List<Band> ShelfLayout()
+    private List<Band> ShelfLayout(Rng rng)
     {
         var bands = new List<Band>();
         var x = 0;
         for (var s = 0; s < SectionCount; s++)
-            bands.Add(new Band { x = x++, y = 0, width = 4, height = 11 });
+        {
+            var band = new Band { x = x++, y = 0, width = 4, height = 11 };
+            if (!PrepareBand(rng, band, s + 1)) return bands;
+            bands.Add(band);
+        }
         return bands;
     }
 
@@ -217,6 +281,63 @@ public sealed class MapGenerator
 
     /// <summary>Self-avoiding randomised walk over the band's grid: `count` cells, and the
     /// path itself guarantees connectivity before any extra edges are added.</summary>
+    /// <summary>
+    /// Cells for the section's dead ends: free cells in the band's bounding box that touch the
+    /// spine, so each one can hang off an existing room with a single link.
+    /// </summary>
+    private static List<(int x, int y)> PickStubCells(Rng rng, Band band)
+    {
+        var wanted = band.stubCount;
+        var result = new List<(int x, int y)>();
+        if (wanted <= 0) return result;
+
+        var occupied = band.cells.ToHashSet();
+        var free = new List<(int x, int y)>();
+        for (var y = 0; y < band.height; y++)
+        for (var x = 0; x < band.width; x++)
+            if (!occupied.Contains((x, y))) free.Add((x, y));
+        rng.Shuffle(free);
+
+        foreach (var cell in free)
+        {
+            if (result.Count >= wanted) break;
+            if (!band.cells.Any(c => IsGridAdjacent(c, cell))) continue;
+            result.Add(cell);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Fills in a band's concept, spine and dead ends. The room total is `ChooseRoomCount`,
+    /// which is drawn from the corpus marginal and therefore always inside the section's
+    /// support; the dead ends are carved out of that total (spine = total - stubs) so the
+    /// section never comes out undersized.
+    /// </summary>
+    private bool PrepareBand(Rng rng, Band band, int section)
+    {
+        band.concept = PickConcept(rng);
+        var total = ChooseRoomCount(rng, band.concept, section);
+        band.stubCount = StubTarget(rng, band.concept);
+        band.stubCells = new List<(int x, int y)>();
+
+        band.cells = BuildCells(rng, band, total - band.stubCount);
+        band.stubCells = PickStubCells(rng, band);
+        if (band.cells.Count + band.stubCells.Count < total)
+        {
+            // Band too tight for the split: drop the dead ends and spend the whole budget on
+            // the spine rather than emitting a section below the measured support.
+            band.stubCount = 0;
+            band.stubCells = new List<(int x, int y)>();
+            band.cells = BuildCells(rng, band, total);
+        }
+        if (band.cells.Count < 5) return false;
+
+        var support = Calibration.RoomCountSupport.TryGetValue(section, out var range)
+            ? range
+            : Calibration.RoomCountSupport[5];
+        return support.Contains(band.cells.Count + band.stubCells.Count);
+    }
+
     private static List<(int cx, int cy)> BuildCells(Rng rng, Band band, int count)
     {
         var target = Math.Min(count, band.width * band.height);
@@ -308,8 +429,8 @@ public sealed class MapGenerator
                 idOfCell[cell] = room.id;
                 map.rooms.Add(room);
             }
-            band.roomIds = rooms.Select(r => r.id).ToList();
             band.entryRoomId = rooms[0].id;
+            band.roomIds = rooms.Select(r => r.id).ToList();
 
             // Path links.
             for (var i = 1; i < rotated.Count; i++)
@@ -319,35 +440,111 @@ public sealed class MapGenerator
                 if (IsGridAdjacent(a, b)) map.links.Add(new RunLink { a = idOfCell[a], b = idOfCell[b] });
             }
 
-            // A pure Hamiltonian walk gives a band exactly two leaf rooms, and one of them is
-            // consumed by the crossing link from the previous section. Leaves must therefore
-            // survive the extra-edge pass (see AddExtraEdges), otherwise the map loses the
-            // measured 16.2% degree-1 share.
-
             // A rotation can leave a hole in the path, so make sure the section is one
             // component before adding anything else.
             ConnectComponents(map, band);
 
-            // Extra edges (cycles / branches) per concept, bounded by the degree cap.
-            var extra = band.concept is not null && Calibration.ExtraEdges.TryGetValue(band.concept, out var e) ? e : 1;
+            // Extra edges (cycles / branch points) per concept, bounded by the degree cap.
+            var extra = band.concept is not null && Calibration.ExtraEdges.TryGetValue(band.concept, out var e) ? e : 0;
             AddExtraEdges(rng, map, band, extra);
 
+            // Section boss = the deepest room whose BFS parent is inside the section; that parent
+            // becomes REST. Every one of 1 515 captured sections has distance(REST, BOSS) == 1 and
+            // a boss of degree 2 (its REST neighbour plus the crossing link into the next section;
+            // the final boss has 1). Picking REST independently — the old median-depth rule — hit
+            // that adjacency 0 times out of 70.
             var depths = map.Distances(band.entryRoomId);
+            var parent = Parents(map, band.entryRoomId);
+
+            RunRoom? boss = null;
+            RunRoom? rest = null;
+            foreach (var candidate in rooms
+                         .Where(r => r.id != band.entryRoomId)
+                         .OrderByDescending(r => depths.GetValueOrDefault(r.id))
+                         .ThenBy(r => r.id))
+            {
+                var parentId = parent.GetValueOrDefault(candidate.id);
+                if (parentId == 0 && candidate.id != band.entryRoomId) { }
+                if (!parent.TryGetValue(candidate.id, out var pid)) continue;
+                if (pid == band.entryRoomId) continue;
+                boss = candidate;
+                rest = map.Room(pid);
+                break;
+            }
+            if (boss is null || rest is null)
+            {
+                // Tiny band: fall back to the deepest room and its nearest neighbour.
+                boss = rooms.Where(r => r.id != band.entryRoomId)
+                    .OrderByDescending(r => depths.GetValueOrDefault(r.id)).First();
+                rest = map.Neighbours(boss.id).Select(map.Room).FirstOrDefault(r => r is not null);
+                if (rest is null) return null;
+            }
+
+            // Dead ends hang off the spine, never off the boss (a stub there would be orphaned
+            // when the boss is trimmed to its REST link) and never deeper than it — the captured
+            // maps always have the boss as their deepest room.
+            var restDepths = map.Distances(band.entryRoomId);
+            var bossDepth = restDepths.GetValueOrDefault(boss.id);
+            foreach (var cell in band.stubCells)
+            {
+                var anchors = rotated
+                    .Where(i => idOfCell[band.cells[i]] != boss.id)
+                    .Where(i => IsGridAdjacent(band.cells[i], cell))
+                    .Select(i => idOfCell[band.cells[i]])
+                    .Where(id => id != rest.id && map.Neighbours(id).Count() < 3)
+                    .Where(id => restDepths.GetValueOrDefault(id) < bossDepth)
+                    .ToList();
+                if (anchors.Count == 0)
+                {
+                    // No spine room fits the strict rules: attach to the shallowest room that
+                    // still has room for a link, so the section keeps the room count the corpus
+                    // measures. `IsValid` rejects the map afterwards if the boss stops being the
+                    // deepest room, so this cannot silently break the invariant.
+                    anchors = rotated
+                        .Where(i => idOfCell[band.cells[i]] != boss.id
+                                    && idOfCell[band.cells[i]] != rest.id)
+                        .Select(i => idOfCell[band.cells[i]])
+                        .Where(id => map.Neighbours(id).Count() < 4)
+                        .OrderBy(id => restDepths.GetValueOrDefault(id))
+                        .Take(3)
+                        .ToList();
+                }
+                if (anchors.Count == 0) continue;
+                var stubRoom = new RunRoom
+                {
+                    id = nextId++,
+                    section = section,
+                    x = band.x + cell.x,
+                    y = band.y + cell.y,
+                };
+                map.rooms.Add(stubRoom);
+                rooms.Add(stubRoom);
+                map.links.Add(new RunLink { a = stubRoom.id, b = rng.Pick(anchors) });
+            }
+
+            band.roomIds = rooms.Select(r => r.id).ToList();
+
+            map.links.RemoveAll(l => (l.a == boss.id || l.b == boss.id)
+                                     && !(l.a == rest.id || l.b == rest.id));
+            if (!map.Neighbours(boss.id).Contains(rest.id))
+                map.links.Add(new RunLink { a = rest.id, b = boss.id });
+
+            AdjustDeadEnds(rng, map, band, idOfCell, rotated, boss.id, rest.id);
+
+            depths = map.Distances(band.entryRoomId);
             foreach (var room in rooms)
                 room.depth = depths.TryGetValue(room.id, out var d) ? d : 0;
 
-            // Section boss = deepest room (never the entry).
-            var boss = rooms.Where(r => r.id != band.entryRoomId)
-                .OrderByDescending(r => r.depth)
-                .ThenBy(r => r.id)
-                .FirstOrDefault() ?? rooms[^1];
             band.bossRoomId = boss.id;
             map.sectionBossRoomIds.Add(boss.id);
 
-            AssignTypes(rng, band, rooms, boss, section, s == bands.Count - 1);
+            AssignTypes(rng, band, rooms, boss, rest, section, s == bands.Count - 1);
 
             if (prevBoss >= 0 && map.Room(prevBoss) is not null)
+            {
+                ReduceDegreeTo(map, band, band.entryRoomId, 3);
                 map.links.Add(new RunLink { a = prevBoss, b = band.entryRoomId });
+            }
             prevBoss = boss.id;
 
             map.sectionAreas.Add(new RunSectionArea
@@ -359,6 +556,8 @@ public sealed class MapGenerator
 
         map.startRoomId = bands[0].entryRoomId;
 
+        ReduceDegrees(map, 4);
+
         if (map.links.Any(l => l.a == l.b)) return null;
         if (map.rooms.Any(r => r.type is null)) return null;
         return map;
@@ -369,6 +568,26 @@ public sealed class MapGenerator
         var dx = ax - bx;
         var dy = ay - by;
         return dx * dx + dy * dy;
+    }
+
+    /// <summary>BFS tree of the section: parent of every room reachable from `from`.</summary>
+    private static Dictionary<int, int> Parents(RunMap map, int from)
+    {
+        var parent = new Dictionary<int, int>();
+        var seen = new HashSet<int> { from };
+        var queue = new Queue<int>();
+        queue.Enqueue(from);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            foreach (var next in map.Neighbours(cur).OrderBy(id => id))
+            {
+                if (!seen.Add(next)) continue;
+                parent[next] = cur;
+                queue.Enqueue(next);
+            }
+        }
+        return parent;
     }
 
     private static bool IsGridAdjacent((int x, int y) a, (int x, int y) b) =>
@@ -435,9 +654,12 @@ public sealed class MapGenerator
         {
             var stray = inBand.Except(attached).First();
             var strayRoom = map.Room(stray)!;
+            // Prefer an anchor that still has room for the link: the corpus never shows a room
+            // above degree 4, and this repair pass used to ignore the cap entirely.
             var anchor = attached
                 .Select(id => map.Room(id)!)
-                .OrderBy(r => Math.Abs(r.x - strayRoom.x) + Math.Abs(r.y - strayRoom.y))
+                .OrderBy(r => Degree(map, r.id) >= 3 ? 1 : 0)
+                .ThenBy(r => Math.Abs(r.x - strayRoom.x) + Math.Abs(r.y - strayRoom.y))
                 .ThenBy(r => r.id)
                 .First();
             map.links.Add(new RunLink { a = anchor.id, b = stray });
@@ -472,17 +694,182 @@ public sealed class MapGenerator
         foreach (var (a, b) in pairs)
         {
             if (added >= count) break;
-            // Never consume a leaf. A band's walk has exactly two degree-1 rooms; dropping
-            // cycle edges onto them is what held the generated degree-1 share at 7% while the
-            // corpus measures 16.2%.
-            if (Degree(map, a) < 2 || Degree(map, b) < 2) continue;
-            if (Degree(map, a) >= 4 || Degree(map, b) >= 4) continue;
+            // Degree-4 rooms are 0.3% of the corpus, so a cycle closes only onto rooms that
+            // stay at 3 or below.
+            if (Degree(map, a) >= 3 || Degree(map, b) >= 3) continue;
             map.links.Add(new RunLink { a = a, b = b });
             added++;
         }
     }
 
     private static int Degree(RunMap map, int roomId) => map.Neighbours(roomId).Count();
+
+    /// <summary>
+    /// How many dead ends a section of this concept should have, measured on 1 515 captured
+    /// sections with the boss excluded: LOOP 0.2, CHAIN 0.2, SNAKE 0.1, BRANCH 1.2, MAZE 1.3,
+    /// no concept 1.1, TREE 2.2, STUBS 2.3 per section.
+    /// </summary>
+    private static int StubTarget(Rng rng, string? concept)
+    {
+        var roll = rng.NextInt(0, 100);
+        switch (concept?.ToUpperInvariant())
+        {
+            case "TREE":
+            case "STUBS":
+                // 2.2 / 2.3 dead ends per section on the wire, and 22.9% / 26.0% degree-3.
+                return roll < 35 ? 3 : 2;
+            case "BRANCH":
+                // 1.2 dead ends, 11.9% degree-3.
+                return roll < 20 ? 2 : 1;
+            case "MAZE":
+                // 1.3 dead ends, 12.8% degree-3.
+                return roll < 30 ? 2 : 1;
+            case "LOOP":
+            case "CHAIN":
+            case "SNAKE":
+                // Corridors and cycles: 4.5% / 4.8% / 5.5% leaves, i.e. no stubs.
+                return 0;
+            default:
+                return 1;
+        }
+    }
+
+    /// <summary>
+    /// Shapes the section's leaves to the concept's measured count. Cutting a spine link and
+    /// re-attaching the far side elsewhere turns the cut room into a dead end (TREE/STUBS); the
+    /// reverse attaches a leaf to a free grid neighbour and removes one (LOOP/CHAIN/SNAKE).
+    /// The boss is never touched, and the section must stay connected after every edit.
+    /// </summary>
+    private static void AdjustDeadEnds(Rng rng, RunMap map, Band band,
+        Dictionary<(int, int), int> idOfCell, List<int> rotated, int bossId, int restId)
+    {
+        // Stubs already produced the dead ends the concept asks for. This pass only repairs the
+        // cases that produced *more* leaves than the wire shows (a crossing link or an extra edge
+        // can leave a room at degree 1) by attaching the leaf to a free grid neighbour.
+        var target = band.stubCount;
+        var inBand = band.roomIds.ToHashSet();
+        _ = idOfCell;
+        _ = rotated;
+
+        int Leaves() => band.roomIds.Count(id => id != bossId && Degree(map, id) == 1);
+
+        for (var guard = 0; guard < 60 && Leaves() > target; guard++)
+        {
+            var leaves = band.roomIds.Where(id => id != bossId && Degree(map, id) == 1).ToList();
+            if (leaves.Count == 0) break;
+
+            var leaf = rng.Pick(leaves);
+            var leafRoom = map.Room(leaf)!;
+            var anchors = band.roomIds
+                .Where(id => id != leaf && id != bossId && inBand.Contains(id)
+                             && !map.Neighbours(leaf).Contains(id) && Degree(map, id) < 3)
+                .Select(map.Room)
+                .Where(r => r is not null && IsGridAdjacent((r.x, r.y), (leafRoom.x, leafRoom.y)))
+                .Select(r => r!.id)
+                .ToList();
+            if (anchors.Count == 0) break;
+            map.links.Add(new RunLink { a = leaf, b = rng.Pick(anchors) });
+        }
+    }
+
+    /// <summary>
+    /// Brings every room to `max` links or fewer. The corpus never shows degree 5, and a band
+    /// can legitimately end up at 5 (spine + stub + component repair + the crossing link), so the
+    /// removal is judged map-wide: any link that leaves the whole map traversable is fair game,
+    /// with same-section chords tried first so crossings between sections stay put.
+    /// </summary>
+    private static void ReduceDegrees(RunMap map, int max)
+    {
+        for (var guard = 0; guard < 300; guard++)
+        {
+            var over = map.rooms.FirstOrDefault(r => Degree(map, r.id) > max);
+            if (over is null) return;
+
+            var candidates = map.links
+                .Select((link, index) => (link, index))
+                .Where(pair => pair.link.a == over.id || pair.link.b == over.id)
+                .OrderBy(pair => map.Room(pair.link.a)?.section == map.Room(pair.link.b)?.section ? 0 : 1)
+                .ToList();
+
+            var fixedIt = false;
+            foreach (var (link, index) in candidates)
+            {
+                map.links.RemoveAt(index);
+                if (Degree(map, link.a) >= 1 && Degree(map, link.b) >= 1 && MapConnected(map))
+                {
+                    fixedIt = true;
+                    break;
+                }
+                map.links.Insert(index, link);
+            }
+            if (!fixedIt) return;
+        }
+    }
+
+    private static bool MapConnected(RunMap map)
+    {
+        if (map.rooms.Count == 0) return true;
+        var seen = new HashSet<int> { map.startRoomId };
+        var queue = new Queue<int>();
+        queue.Enqueue(map.startRoomId);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            foreach (var next in map.Neighbours(cur))
+                if (seen.Add(next)) queue.Enqueue(next);
+        }
+        return seen.Count == map.rooms.Count;
+    }
+
+    /// <summary>
+    /// Removes same-band links until `roomId` sits at or below `max`, keeping the band in one
+    /// piece. The corpus never shows a room above degree 4, and the section-crossing link can
+    /// push an entry past it.
+    /// </summary>
+    private static void ReduceDegreeTo(RunMap map, Band band, int roomId, int max)
+    {
+        if (Degree(map, roomId) <= max) return;
+        var inBand = band.roomIds.ToHashSet();
+        var candidates = map.links
+            .Where(l => (l.a == roomId || l.b == roomId)
+                        && inBand.Contains(l.a) && inBand.Contains(l.b))
+            .ToList();
+
+        foreach (var link in candidates)
+        {
+            if (Degree(map, roomId) <= max) return;
+            map.links.Remove(link);
+            if (ComponentSizes(map, band) != 1 || Degree(map, roomId) < 1
+                || Degree(map, link.a) < 1 || Degree(map, link.b) < 1)
+                map.links.Add(link);
+        }
+    }
+
+    private static bool Involves(RunLink link, int a, int b) =>
+        (link.a == a && link.b == b) || (link.a == b && link.b == a);
+
+    /// <summary>Number of connected components among the band's rooms.</summary>
+    private static int ComponentSizes(RunMap map, Band band)
+    {
+        var inBand = band.roomIds.ToHashSet();
+        var seen = new HashSet<int>();
+        var count = 0;
+        foreach (var id in band.roomIds)
+        {
+            if (!seen.Add(id)) continue;
+            count++;
+            var queue = new Queue<int>();
+            queue.Enqueue(id);
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                foreach (var next in map.Neighbours(cur))
+                    if (inBand.Contains(next) && seen.Add(next))
+                        queue.Enqueue(next);
+            }
+        }
+        return count;
+    }
 
     /// <summary>
     /// ROOM_CONTENTS' room-type pass.
@@ -498,7 +885,8 @@ public sealed class MapGenerator
     /// correctly: s1 has no ELITE and no TEMPTATION, and the elite share of ~20% in s2-s5 is
     /// exactly "one guaranteed + 35% of a second".
     /// </summary>
-    private void AssignTypes(Rng rng, Band band, List<RunRoom> rooms, RunRoom boss, int section, bool last)
+    private void AssignTypes(Rng rng, Band band, List<RunRoom> rooms, RunRoom boss, RunRoom rest,
+        int section, bool last)
     {
         boss.type = last ? LimtoRoomType.FinalBoss : LimtoRoomType.SectionBoss;
         if (last)
@@ -508,12 +896,6 @@ public sealed class MapGenerator
             boss.bossKey = finalBoss?.key;
         }
 
-        var rest = rooms
-            .Where(r => r.id != boss.id)
-            .OrderBy(r => r.depth).ThenBy(r => r.id)
-            .Skip(Math.Max(0, (rooms.Count - 2) / 2))
-            .FirstOrDefault()
-            ?? rooms.First(r => r.id != boss.id);
         rest.type = LimtoRoomType.Rest;
 
         if (section == 1)
@@ -760,8 +1142,22 @@ public sealed class MapGenerator
         var packs = new List<WireRoomPack>();
         for (var i = 0; i < Math.Max(1, _tables.Dials.Scenario.RoomPackListSize); i++)
         {
-            var candidates = defs.Where(d => d.gradeList.Any(g => g.grade == grade)).ToList();
-            if (candidates.Count == 0) candidates = defs;
+            // The label mix is measured, not uniform: 72% KEYWORD (101-107), 22% ASSOCIATION
+            // (2xx) and 6% SINNER (3xx) of all captured `roomPacks`, which is exactly
+            // `AffiliationPackChance` 0.2 and `SinnerPackChance` 0.05. Drawing uniformly over
+            // every pack that has the grade produced 16% keyword instead of 72%.
+            var available = defs.Where(d => d.gradeList.Any(g => g.grade == grade)).ToList();
+            if (available.Count == 0) available = defs;
+            var affiliation = _tables.Dials.Map.AffiliationPackChance;
+            var sinner = _tables.Dials.Map.SinnerPackChance;
+            var roll = rng.NextDouble();
+            var kind = roll < sinner ? "SINNER"
+                : roll < sinner + affiliation ? "ASSOCIATION"
+                : "KEYWORD";
+            var candidates = available
+                .Where(d => string.Equals(d.labelKind, kind, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (candidates.Count == 0) candidates = available;
             var def = candidates.Count > 0 ? rng.Pick(candidates) : null;
 
             var (personalityCards, personalityKeep, egoCards, egoKeep) =

@@ -30,6 +30,20 @@ public static class Calibration
     };
 
     /// <summary>Concepts that never appear with fewer rooms on the wire (measured minimum).</summary>
+    /// <summary>
+    /// The room counts each section actually shows (corpus support), including the dead-end
+    /// rooms: s1 8-10, s2/s4/s5 7-9, s3 7-10. A layout outside its section's support is discarded
+    /// rather than emitted, so a band that cannot host its planned stubs does not undershoot.
+    /// </summary>
+    public static readonly Dictionary<int, int[]> RoomCountSupport = new()
+    {
+        [1] = new[] { 8, 9, 10 },
+        [2] = new[] { 7, 8, 9 },
+        [3] = new[] { 7, 8, 9, 10 },
+        [4] = new[] { 7, 8, 9 },
+        [5] = new[] { 7, 8, 9 },
+    };
+
     public static readonly Dictionary<string, int> MinRoomsByConcept = new(StringComparer.OrdinalIgnoreCase)
     {
         ["TREE"] = 8,
@@ -52,8 +66,12 @@ public static class Calibration
     /// </summary>
     public static readonly Dictionary<string, int> ExtraEdges = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["LOOP"] = 2, ["MAZE"] = 3, ["BRANCH"] = 2, ["TREE"] = 2,
-        ["STUBS"] = 1, ["CHAIN"] = 0, ["SNAKE"] = 0,
+        // Measured per concept: LOOP 23.9% degree-3 with 4.5% leaves, CHAIN 35.0% with 4.8%,
+        // MAZE 12.8% with 18.0%, TREE 22.9% with 27.5%, STUBS 26.0% with 31.6%, SNAKE none.
+        // Leaves now come from stubs, so the extra edges only supply the cycle/branch points
+        // that LOOP and CHAIN show: LOOP 1, CHAIN 1 (a second edge half the time), rest 0.
+        ["LOOP"] = 1, ["CHAIN"] = 1, ["SNAKE"] = 0,
+        ["MAZE"] = 0, ["BRANCH"] = 0, ["TREE"] = 0, ["STUBS"] = 0,
     };
 
     /// <summary>

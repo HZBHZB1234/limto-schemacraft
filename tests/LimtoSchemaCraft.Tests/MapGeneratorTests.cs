@@ -84,7 +84,10 @@ public class MapGeneratorTests
             for (var section = 1; section <= 5; section++)
             {
                 var count = map.rooms.Count(r => r.section == section);
-                Assert.Contains(count, observed[section]);
+                Assert.True(observed[section].Contains(count),
+                    $"section {section} has {count} rooms: "
+                    + string.Join(",", map.rooms.Where(r => r.section == section)
+                        .Select(r => $"{r.id}:{r.type}@{r.x},{r.y}")));
             }
         }
     }
@@ -106,7 +109,12 @@ public class MapGeneratorTests
                 var rooms = map.rooms.Where(r => r.section == section).ToList();
                 var bossId = map.sectionBossRoomIds[section - 1];
                 var localDepths = LocalDepths(map, rooms);
-                Assert.Equal(localDepths.Values.Max(), localDepths[bossId]);
+                Assert.True(localDepths.Values.Max() == localDepths[bossId],
+                    $"section {section}: boss {bossId} ({map.Room(bossId)?.type}) depth "
+                    + $"{localDepths.GetValueOrDefault(bossId)}, max "
+                    + $"{localDepths.Values.Max()} at room "
+                    + $"{localDepths.OrderByDescending(kv => kv.Value).First().Key} "
+                    + string.Join(",", rooms.Select(r => $"{r.id}:{r.type}@d{localDepths.GetValueOrDefault(r.id)}")));
             }
         }
     }
