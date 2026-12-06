@@ -287,3 +287,26 @@
 **未解**：bonus 的授予曲线仍是我们从 `bestSection` 相关性命中的近似
 （通关 1/2/3+ 段 → 1/2/3 次），`AutoFormationBonusByClearedSegment = [0,2,2,3,3,3]`
 按 `bossWins` 索引与实测对不上（`bossWins = 1` 时语料只给 1 次，表给 2 次）。
+
+---
+
+## D-21 · 真机安装的静态数据布局 —— 已修（只在开发副本上图式构筑是活的）
+
+把插件装进真正的游戏目录后，`RollLimtoChessAutoSelect` 回 `59019 no personalities in
+static data` —— 也就是整模式在真实安装里**根本起不来**，而我们的所有验证（单测 + 真机
+HTTP 冒烟）当时都跑在仓库自带的那份静态数据上，所以一直没暴露。
+
+两处布局差异，都已修：
+
+| 差异 | 开发副本（我们验证用的） | 游戏安装（`PortableLethe\static`） | 修复 |
+|---|---|---|---|
+| 表文件名 | `static-data\<组>\<组>.json`（按组放目录） | `static-data\schema-craft.json`、`schema-craft-catalog.json`…（**平铺的单文件**，与 2285 张表同级） | `ResolveFiles` 增加"精确文件名"这一档，顺序：分组目录 → `<table>.json` → `<table>-<key>.json` |
+| 根目录 | `<checkout>\OpenLethe.Resources\StaticData`（下面直接是 `static-data`） | `<PortableLethe>\static`（下面还有一层 `StaticData\static-data`）；宿主注入的 `STATIC_DATA_DIR` 就是前者 | `FindTableRoot` 依次探测 `StaticData/static-data`、`StaticData`、`static-data`、root 本身，取第一个**真的含有 schema-craft 表**的 |
+
+`BothStaticDataLayoutsLoad` 现在同时钉住两种布局（含宿主那种多一层 `StaticData` 的），
+并且部署后在真实安装里跑完了一整局（96 个请求，五段，END_CLEAR，结算 `ITEM 20051 ×104`）。
+
+**运维注意**：插件放在 `PortableLethe\server\<版本>\plugins\<目录>\`，而启动器
+`ServerUpdateMode = on`，服务端包升级到新版本目录后插件不会自动跟过去 —— 每次服务端版本
+变更都要重新把三个文件拷进 `plugins\`。宿主按**目录名**命名插件日志，本机安装里那个目录
+叫 `plugin`，所以日志是 `logs\plugins\plugin.log`（不是文档里的 `limto-schemacraft.log`）。

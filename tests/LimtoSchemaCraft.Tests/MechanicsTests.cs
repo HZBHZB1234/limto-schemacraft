@@ -27,6 +27,75 @@ public class MechanicsTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
+    // ── static-data layouts ───────────────────────────────────────────────────
+
+    [SkippableFact]
+    public void BothStaticDataLayoutsLoad()
+    {
+        var bundle = TestData.RequireBundle();
+        var source = Path.Combine(TestData.Root, "static-data");
+        if (!Directory.Exists(source)) Directory.CreateDirectory(source);
+
+        var tables = new[]
+        {
+            "schema-craft", "schema-craft-catalog", "schema-craft-dials", "schema-craft-enemy-set",
+        };
+
+        // A real game install materialises every table as one flat file next to 2 200 others:
+        //   <root>/StaticData/static-data/schema-craft.json
+        // while this repo stages them grouped:
+        //   <root>/StaticData/static-data/schema-craft/schema-craft.json
+        // Both must load, otherwise the plugin only works on a developer checkout.
+        var flat = Path.Combine(Path.GetTempPath(), "limto-flat-" + Guid.NewGuid().ToString("N"),
+            "StaticData", "static-data");
+        Directory.CreateDirectory(flat);
+        try
+        {
+            foreach (var table in tables)
+            {
+                var grouped = Path.Combine(source, table, table + ".json");
+                if (!File.Exists(grouped)) continue;
+                File.Copy(grouped, Path.Combine(flat, table + ".json"), overwrite: true);
+            }
+
+            // `StaticBundle.Load` wants the folder that *contains* `static-data`.
+            // The host points STATIC_DATA_DIR at `PortableLethe\static`, which holds
+            // `StaticData\static-data\<table>.json`; the checkout points it at
+            // `OpenLethe.Resources\StaticData`, which holds `static-data\<table>\<table>.json`.
+            // Probe the host shape too, since that is what a real game install looks like.
+            var hostRoot = Path.GetDirectoryName(Path.GetDirectoryName(flat))!;
+            var hostLoaded = LimtoSchemaCraft.Static.StaticBundle.Load(hostRoot);
+            Assert.NotNull(hostLoaded.Main);
+            Assert.NotNull(hostLoaded.Catalog);
+            Assert.True(hostLoaded.DialsAvailable,
+                "the dial sheet did not load from the host layout (static/StaticData/static-data): "
+                + string.Join("; ", hostLoaded.Diagnostics));
+
+            var loaded = LimtoSchemaCraft.Static.StaticBundle.Load(Path.GetDirectoryName(flat)!);
+            Assert.NotNull(loaded.Main);
+            Assert.NotNull(loaded.Catalog);
+            Assert.True(loaded.DialsAvailable,
+                "the dial sheet did not load from the flat layout: "
+                + string.Join("; ", loaded.Diagnostics));
+            Assert.NotEmpty(loaded.Main!.eventList);
+            Assert.NotEmpty(loaded.Catalog!.personalityList);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(Path.GetDirectoryName(Path.GetDirectoryName(flat))!,
+                    recursive: true);
+            }
+            catch (IOException)
+            {
+                // temp dir cleanup is best-effort
+            }
+        }
+
+        _ = bundle;
+    }
+
     // ── the dials sheet ───────────────────────────────────────────────────────
 
     [SkippableFact]

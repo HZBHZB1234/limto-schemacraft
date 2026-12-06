@@ -57,17 +57,17 @@ public sealed class StaticBundle
             return bundle;
         }
 
-        var baseDir = Path.Combine(staticDataRoot, TableRoot);
-        if (!Directory.Exists(baseDir))
+        // `STATIC_DATA_DIR` has three shapes in the wild and all three must work:
+        //   PortableLethe\static                       (the host: tables under StaticData/static-data)
+        //   <checkout>\OpenLethe.Resources\StaticData  (tables under static-data)
+        //   ...\static-data itself                     (tables right here)
+        // Guessing wrong silently disables the whole mode, so probe for a schema-craft table.
+        var baseDir = FindTableRoot(staticDataRoot);
+        if (baseDir is null)
         {
-            // Some checkouts point STATIC_DATA_DIR at the folder that already IS static-data.
-            if (Directory.Exists(Path.Combine(staticDataRoot, "schema-craft")))
-                baseDir = staticDataRoot;
-            else
-            {
-                bundle._diagnostics.Add($"no '{TableRoot}' folder under '{staticDataRoot}'");
-                return bundle;
-            }
+            bundle._diagnostics.Add($"no '{TableRoot}' folder with schema-craft tables under "
+                                    + $"'{staticDataRoot}'");
+            return bundle;
         }
 
         bundle.Main = bundle.LoadTable<SchemaCraftRow>(baseDir, "schema-craft")?.FirstOrDefault();
@@ -130,6 +130,37 @@ public sealed class StaticBundle
         return rows;
     }
 
+    /// <summary>Locates the folder that directly holds the table files.</summary>
+    private static string? FindTableRoot(string root)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(root, "StaticData", TableRoot),  // PortableLethe host layout
+            Path.Combine(root, "StaticData"),
+            Path.Combine(root, TableRoot),                // <StaticData>/static-data
+            root,                                          // pointed straight at static-data
+        };
+
+        foreach (var candidate in candidates)
+        {
+            if (!Directory.Exists(candidate)) continue;
+            if (HasSchemaCraftTables(candidate)) return candidate;
+        }
+
+        // No schema-craft table anywhere: still return the most plausible root so the caller
+        // reports the individual missing tables instead of a misleading "no folder".
+        foreach (var candidate in candidates)
+            if (Directory.Exists(candidate)) return candidate;
+        return null;
+    }
+
+    private static bool HasSchemaCraftTables(string dir)
+    {
+        if (File.Exists(Path.Combine(dir, "schema-craft.json"))) return true;
+        if (Directory.Exists(Path.Combine(dir, "schema-craft"))) return true;
+        return Directory.EnumerateFiles(dir, "schema-craft*.json").Any();
+    }
+
     private List<string> ResolveFiles(string baseDir, string table)
     {
         var folder = Path.Combine(baseDir, table);
@@ -139,7 +170,15 @@ public sealed class StaticBundle
             if (staged.Count > 0) return staged;
         }
 
-        // Flat layout: <table>-<key>.json. Skip siblings that merely share the prefix.
+        // Flat layout with the plain name — this is what a real game install materialises:
+        // `<root>/StaticData/static-data/schema-craft.json` and `.../schema-craft-catalog.json`,
+        // sitting next to 2 200 other single-file tables. Without this branch nothing under the
+        // `schema-craft` prefix resolves and the mode answers 59019 on a live install, even
+        // though every grouped-copy checkout works.
+        var exact = Path.Combine(baseDir, table + ".json");
+        if (File.Exists(exact)) return new List<string> { exact };
+
+        // Flat layout with a key suffix: <table>-<key>.json. Skip siblings sharing the prefix.
         var prefix = table + "-";
         return Directory.EnumerateFiles(baseDir, "*.json")
             .Select(Path.GetFileName)
