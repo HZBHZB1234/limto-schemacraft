@@ -65,16 +65,21 @@ try {
     Invoke-Step "GitHub repo + remote" {
         gh auth status | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "gh is not authenticated - run: gh auth login" }
-        $existing = gh repo view "$Owner/$Repo" --json name 2>$null
+        # `-Owner` is optional: default to whoever gh is logged in as, and always build the
+        # OWNER/REPO slug from it (`gh repo view "/repo"` is an argument error).
+        $owner = if ($Owner) { $Owner } else { (gh api user --jq .login).Trim() }
+        $slug = "$owner/$Repo"
+        Write-Host "   repository: $slug"
+        gh repo view $slug --json name 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
             $visibility = if ($Private) { "--private" } else { "--public" }
-            if ($Owner) { gh repo create "$Owner/$Repo" $visibility --source . --remote origin --description "SchemaCraft (Limtochess) run server plugin for OpenLethe / PortableLethe" }
-            else { gh repo create $Repo $visibility --source . --remote origin --description "SchemaCraft (Limtochess) run server plugin for OpenLethe / PortableLethe" }
+            gh repo create $slug $visibility --source . --remote origin `
+                --description "SchemaCraft (Limtochess) run server plugin for OpenLethe / PortableLethe"
+            if ($LASTEXITCODE -ne 0) { throw "gh repo create failed ($LASTEXITCODE)" }
         }
-        $remote = git remote
-        if ($remote -notcontains "origin") {
-            $owner = if ($Owner) { $Owner } else { gh api user --jq .login }
-            git remote add origin "https://github.com/$owner/$Repo.git"
+        $remotes = git remote
+        if ($remotes -notcontains "origin") {
+            git remote add origin "https://github.com/$slug.git"
         }
         git push -u origin HEAD
         if ($LASTEXITCODE -ne 0) { throw "git push failed ($LASTEXITCODE)" }
