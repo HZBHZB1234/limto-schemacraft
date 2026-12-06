@@ -54,6 +54,10 @@ dotnet test tests\LimtoSchemaCraft.Tests
 `data/wire-schema.json`（**只在测试里使用**，插件运行时不读它们、也不分发语料）。
 没有语料的机器上两个工具都干净退出（exit 0），相关门禁自动 skip。
 
+卡包开包概率（各等级/各类型、必出标签、E.G.O 阶）由 `tools/limto_pack_odds.py` 从
+`LimtoPackDials` + `packDefinitionList` 静态算出，再用 `--corpus` 与语料实测对账；
+契约与实测数字记在 `docs/PACK-ODDS.md`。
+
 ## 组成
 
 ```

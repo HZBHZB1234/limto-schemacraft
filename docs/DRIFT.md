@@ -416,7 +416,50 @@ HTTP 冒烟）当时都跑在仓库自带的那份静态数据上，所以一直
 4. **`isOwned`**：语料里 2036 个起始人格有 282 个 `isOwned: false`（账号未持有）。我们没有
    账号维度的持有信息，恒发 `true`；只影响显示。
 5. **每日骰数**取 dial 的 3，没有读 `chance` 表 10023 的 `max`（语料里两者一致）。
-6. **`passExp`** 重试战斗的 ±1~3 残差、`completionSingleKeyword` 报表列、`PACK_COST_WEIGHTED`
-   的开销权重、官方 eventPick 候选过滤 —— 见 D-5、D-9、D-17，仍未做。
+6. **`passExp`** 重试战斗的 ±1~3 残差、`completionSingleKeyword` 报表列、官方 eventPick
+   候选过滤 —— 见 D-5、D-9、D-17，仍未做。`PACK_COST_WEIGHTED` 的开销权重见 D-29/D-33。
 7. **地图几何联合分布**（concept 与房间摆放的相关性）只做到边际一致。
 8. **手动编队**现在会按 6/4/6/1 校验并拒绝；客户端本来也会拦，所以只是兜底。
+
+## D-29 · 开包概率：界面写的和实际开出的不是一回事
+
+游戏文本把契约写死了（`TutoSchemacraft_P11_D2`：「每个卡包都会显示必定出现的阵营或关键词，
+以及不同经费人格的出现概率」），数字由客户端从 `LimtoPackDials` 直接算：
+`ValueByGrade[grade-1] × CostAppearanceMultiplier` 归一后就是"经费概率表"，
+`tier = clamp(cost,1,6)`、tier 1 合并 COST 0~1（`LimtoPackLogic.ValueWeights`）。
+
+我们原来 `DrawCard` 在包的 `personalityIds` 里**均匀**抽，等级权重一条都没用 —— 界面承诺
+等级 1 有 70% 出 COST 0~1，实际抽出来的是池子的自然构成。现在按 tier 权重抽（同一套公式），
+`tools/limto_pack_odds.py` 把契约表和语料实测一起打出来对账。
+
+## D-30 · 必出标签只是"槽位"，不是"整包"
+
+语料 10 894 次开包：KEYWORD 包**恒定**发 `min(3, 人格槽数)` 个 `LABEL` 槽（2/3/5/7 槽都是
+这个数，位置随机：`RRLLL`/`RLLLR`/`LRLRL` 各占 3~4%），其余槽 `REST`；
+ASSOCIATION 是 1 个保底 + 每个自由槽约 0.3 再补成 `LABEL`
+（`AffiliationSlotChanceBySegment` 的 0.3）；SINNER 包 0 个（全 `REST`，池子只有该罪人）。
+LABEL 槽命中标签 98.45%（KEYWORD）/ 93.44%（ASSOCIATION，多标签字段导致）。
+我们原来一个保底卡都不发、人格槽一律写 `LABEL`。现在按 `packDefinitionList[].gradeList[].
+labelGuaranteeCount` 发保底，槽位如实标注。
+
+## D-31 · 卡包等级是逐包掷的
+
+语料 7 740 个卡包房：一房里 **3.71%** 只有 1 种等级、55.08% 有 2 种、38.68% 有 3 种。
+逐包等级分布与 `GradeWeightsNormalBySegment` 吻合（s1 64.0/32.2/3.8 vs dial 67/30/3）。
+我们原来 `PickPackGrade` 每房掷一次、6 个包共用同一个等级。现在逐包掷。
+
+## D-32 · E.G.O 阶有 6 行表，dials 只带了等级 2 那行
+
+`EgoGradeOverrideByGrade[1] = [21.5, 76.5, 2.0, 0.0]` 与语料等级 2 实测
+（20.47/75.88/3.60）几乎一致 —— 说明官方按等级有一张 EGO 阶权重表，dials 里其余行是空的
+（客户端就退化成 `ValueWeights` 折叠值）。语料六行：g1 63/36/1、g2 20/76/4、
+g3 10/76/14、g4 0/25/75、g5 0/10/84/6、g6 0/0/56/43。我们原来在 EGO 池里均匀抽；
+现在按这些权重先掷阶再挑同阶 EGO，阶不齐时用 `tierFallbackOffsets` 就近。
+
+## D-33 · 自由槽有 30% 的标签偏好
+
+KEYWORD 包的 `REST` 槽不是"随便一个"：命中标签 40.9~52.0%，正好是
+`0.3×标签池 + 0.7×全目录`（预测 39.5~49.6%，误差 ≤3.7pp）。ASSOCIATION 包只按全目录
+（实测 5.8%），因为小标签在各经费档上凑不出人（`LabelFitShare 0.45`）。
+另外包内**从不出现重复人格**（10 894/10 894），对应 `PackDuplicateRetries 8`。
+我们原来自由槽按全目录均匀抽、也不去重。
