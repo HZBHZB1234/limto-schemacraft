@@ -14,7 +14,7 @@
 #
 # Requires: git, dotnet, gh (authenticated: `gh auth login`). If GitHub is unreachable
 # (a hosts-file block resolves github.com to 127.0.0.1), this script stops at step 3 with
-# that error — everything before it is local and repeatable.
+# that error - everything before it is local and repeatable.
 
 [CmdletBinding()]
 param(
@@ -64,7 +64,7 @@ try {
 
     Invoke-Step "GitHub repo + remote" {
         gh auth status | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "gh is not authenticated — run: gh auth login" }
+        if ($LASTEXITCODE -ne 0) { throw "gh is not authenticated - run: gh auth login" }
         $existing = gh repo view "$Owner/$Repo" --json name 2>$null
         if ($LASTEXITCODE -ne 0) {
             $visibility = if ($Private) { "--private" } else { "--public" }
