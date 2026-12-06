@@ -1126,6 +1126,10 @@ public sealed class LimtoEngine
         var candidates = dist
             .Where(kv => kv.Key != run.currentRoomId)
             .Where(kv => !run.visitedRoomIds.Contains(kv.Key))
+            // A roll never reaches outside the current section: none of the 4 400 captured
+            // `lastRoll.reachableRoomIds` entries crossed a section boundary, even from a cleared
+            // boss room standing next to the next section's entry.
+            .Where(kv => run.map.Room(kv.Key)?.section == run.section)
             .ToList();
 
         var reachable = candidates
@@ -1378,6 +1382,41 @@ public sealed class LimtoEngine
         };
     }
 
+    /// <summary>The two candidate cards a temptation slot offers, matching its kind.</summary>
+    private List<WirePackCard> TemptationCards(Rng rng, RunState run, string kind)
+    {
+        var catalog = _tables.Catalog;
+        var cards = new List<WirePackCard>();
+        if (catalog is null) return cards;
+
+        var joined = run.sinners.Where(s => s.personalityId != 0).Select(s => s.sinnerId).ToHashSet();
+        var wantsEmpty = string.Equals(kind, "EMPTY_SINNER", StringComparison.OrdinalIgnoreCase);
+        var wantsJoined = string.Equals(kind, "JOINED_SINNER", StringComparison.OrdinalIgnoreCase);
+
+        var candidates = catalog.personalityList
+            .Where(p => wantsEmpty ? !joined.Contains(SinnerOf(p.personalityId))
+                : wantsJoined ? joined.Contains(SinnerOf(p.personalityId))
+                : true)
+            .ToList();
+        if (candidates.Count == 0) candidates = catalog.personalityList.ToList();
+
+        var used = new HashSet<int>();
+        for (var guard = 0; guard < 60 && cards.Count < 2 && candidates.Count > 0; guard++)
+        {
+            var row = rng.Pick(candidates);
+            if (!used.Add(row.personalityId)) continue;
+            // A personality card on the wire is {cardType, id: personalityId, sinnerId, sync}.
+            cards.Add(new WirePackCard
+            {
+                cardType = LimtoCardType.Personality,
+                id = row.personalityId,
+                sinnerId = SinnerOf(row.personalityId),
+                sync = 1,
+            });
+        }
+        return cards;
+    }
+
     private WireTemptation BuildTemptation(RunState run, RunRoom room)
     {
         var row = (_tables.Main?.temptationList ?? new List<TemptationRow>())
@@ -1387,14 +1426,16 @@ public sealed class LimtoEngine
         {
             foreach (var slot in row.slotList)
             {
-                var wire = new WireTemptationSlot { kind = slot.kind, rollCost = slot.rollCost };
-                if (!string.Equals(slot.kind, "EMPTY_SINNER", StringComparison.OrdinalIgnoreCase))
+                // Each captured slot carries exactly two cards (804 of 804):
+                //   EMPTY_SINNER  (rollCost 2) -> sinners with no personality yet
+                //   JOINED_SINNER (rollCost 1) -> sinners already in the formation
+                //   ANY_SINNER    (rollCost 0) -> any sinner
+                var wire = new WireTemptationSlot
                 {
-                    wire.cards = new List<WirePackCard>
-                    {
-                        DrawCard(run, 101, LimtoCardType.Personality, null),
-                    };
-                }
+                    kind = slot.kind,
+                    rollCost = slot.rollCost,
+                    cards = TemptationCards(new Rng(run.rngState), run, slot.kind),
+                };
                 slots.Add(wire);
             }
         }

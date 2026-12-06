@@ -606,6 +606,115 @@ public class MechanicsTests : IDisposable
         Assert.True(checkedPacks > 0, "no pack with its own pool was opened");
     }
 
+    // ── reachability, temptation, pack labels ─────────────────────────────────
+
+    [SkippableFact]
+    public async Task ARollNeverReachesOutsideTheCurrentSection()
+    {
+        var state = await StartRunAsync();
+        var map = (await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
+        var sections = map.Ok ? As<WireGetInfoResult>(map).run!.map! : null;
+        Assert.NotNull(sections);
+
+        for (var step = 0; step < 160; step++)
+        {
+            if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
+                or LimtoRunStatus.EndFail) break;
+
+            var before = state;
+            var reply = await AdvanceAsync(state);
+            state = NextState(reply)!;
+            if (before.status != LimtoRunStatus.Explore) continue;
+
+            var rolled = state.lastRoll!;
+            Assert.NotEmpty(rolled.reachableRoomIds);
+            foreach (var id in rolled.reachableRoomIds)
+            {
+                var room = sections!.rooms.First(r => r.id == id);
+                Assert.Equal(before.section, room.section);
+            }
+        }
+    }
+
+    [SkippableFact]
+    public async Task TemptationSlotsCarryTwoCards()
+    {
+        var state = await StartRunAsync();
+        var sections = As<WireGetInfoResult>(
+            await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run!.map!;
+
+        var temptationRooms = sections.rooms
+            .Where(r => r.type == LimtoRoomType.Temptation)
+            .Select(r => r.id)
+            .ToHashSet();
+        var seen = 0;
+
+        for (var step = 0; step < 400 && seen == 0; step++)
+        {
+            if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
+                or LimtoRunStatus.EndFail) break;
+
+            if (state.temptation is { slots.Count: > 0 })
+            {
+                foreach (var slot in state.temptation.slots)
+                {
+                    Assert.Equal(2, slot.cards.Count);
+                    Assert.All(slot.cards, card =>
+                    {
+                        Assert.Equal("PERSONALITY", card.cardType);
+                        Assert.NotEqual(0, card.id);
+                        Assert.NotEqual(0, card.sinnerId);
+                    });
+                    Assert.Equal(2, slot.cards.Select(c => c.id).Distinct().Count());
+                }
+                seen++;
+                break;
+            }
+
+            if (state.status == LimtoRunStatus.MoveSelect)
+            {
+                var reachable = state.lastRoll!.reachableRoomIds;
+                var target = reachable.FirstOrDefault(temptationRooms.Contains);
+                state = NextState(await _engine.MoveAsync(new ReqMove
+                {
+                    runningId = 1, seq = state.seq,
+                    roomId = target != 0 ? target : reachable[^1],
+                }))!;
+                continue;
+            }
+            state = NextState(await AdvanceAsync(state))!;
+        }
+        Assert.True(seen > 0, "no temptation room was reached in 400 steps");
+    }
+
+    [SkippableFact]
+    public void RoomPackLabelsFollowTheCorpusMix()
+    {
+        var bundle = TestData.RequireBundle();
+        var generator = new LimtoSchemaCraft.Gen.MapGenerator(bundle);
+        var kind = new Dictionary<string, int>();
+        var total = 0;
+        for (var i = 0; i < 200; i++)
+        {
+            var map = generator.Generate(new LimtoSchemaCraft.Gen.Rng(5000 + i * 7919L));
+            foreach (var room in map.rooms.Where(r => r.packs is { Count: > 0 }))
+            foreach (var pack in room.packs!)
+            {
+                var def = bundle.Catalog!.packDefinitionList
+                    .FirstOrDefault(d => d.id == pack.packId);
+                var label = def?.labelKind ?? "?";
+                kind[label] = kind.GetValueOrDefault(label) + 1;
+                total++;
+            }
+        }
+
+        // Measured on the corpus: KEYWORD 71.6%, ASSOCIATION 22.3%, SINNER 6.0%.
+        double Share(string label) => 100.0 * kind.GetValueOrDefault(label) / total;
+        Assert.InRange(Share("KEYWORD"), 62.0, 82.0);
+        Assert.InRange(Share("ASSOCIATION"), 13.0, 31.0);
+        Assert.InRange(Share("SINNER"), 2.0, 12.0);
+    }
+
     // ── deck cost, starting EGOs, manual validation ───────────────────────────
 
     [SkippableFact]
