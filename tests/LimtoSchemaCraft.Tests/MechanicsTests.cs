@@ -639,52 +639,58 @@ public class MechanicsTests : IDisposable
     [SkippableFact]
     public async Task TemptationSlotsCarryTwoCards()
     {
-        var state = await StartRunAsync();
-        var sections = As<WireGetInfoResult>(
-            await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run!.map!;
-
-        var temptationRooms = sections.rooms
-            .Where(r => r.type == LimtoRoomType.Temptation)
-            .Select(r => r.id)
-            .ToHashSet();
-        var seen = 0;
-
-        for (var step = 0; step < 400 && seen == 0; step++)
+        // Temptation rooms only exist in sections 3-5, so a run that ends early may never show
+        // one; try a handful of runs before giving up.
+        for (var run = 0; run < 4; run++)
         {
-            if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
-                or LimtoRunStatus.EndFail) break;
+            if (run > 0) await RetireRunAsync(NextState(
+                await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }))!);
 
-            if (state.temptation is { slots.Count: > 0 })
+            var state = await StartRunAsync();
+            var sections = As<WireGetInfoResult>(
+                await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run!.map!;
+            var temptationRooms = sections.rooms
+                .Where(r => r.type == LimtoRoomType.Temptation)
+                .Select(r => r.id)
+                .ToHashSet();
+            if (temptationRooms.Count == 0) continue;
+
+            for (var step = 0; step < 400; step++)
             {
-                foreach (var slot in state.temptation.slots)
+                if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
+                    or LimtoRunStatus.EndFail) break;
+
+                if (state.temptation is { slots.Count: > 0 })
                 {
-                    Assert.Equal(2, slot.cards.Count);
-                    Assert.All(slot.cards, card =>
+                    foreach (var slot in state.temptation.slots)
                     {
-                        Assert.Equal("PERSONALITY", card.cardType);
-                        Assert.NotEqual(0, card.id);
-                        Assert.NotEqual(0, card.sinnerId);
-                    });
-                    Assert.Equal(2, slot.cards.Select(c => c.id).Distinct().Count());
+                        Assert.Equal(2, slot.cards.Count);
+                        Assert.All(slot.cards, card =>
+                        {
+                            Assert.Equal("PERSONALITY", card.cardType);
+                            Assert.NotEqual(0, card.id);
+                            Assert.NotEqual(0, card.sinnerId);
+                        });
+                        Assert.Equal(2, slot.cards.Select(c => c.id).Distinct().Count());
+                    }
+                    return;
                 }
-                seen++;
-                break;
-            }
 
-            if (state.status == LimtoRunStatus.MoveSelect)
-            {
-                var reachable = state.lastRoll!.reachableRoomIds;
-                var target = reachable.FirstOrDefault(temptationRooms.Contains);
-                state = NextState(await _engine.MoveAsync(new ReqMove
+                if (state.status == LimtoRunStatus.MoveSelect)
                 {
-                    runningId = 1, seq = state.seq,
-                    roomId = target != 0 ? target : reachable[^1],
-                }))!;
-                continue;
+                    var reachable = state.lastRoll!.reachableRoomIds;
+                    var target = reachable.FirstOrDefault(temptationRooms.Contains);
+                    state = NextState(await _engine.MoveAsync(new ReqMove
+                    {
+                        runningId = 1, seq = state.seq,
+                        roomId = target != 0 ? target : reachable[^1],
+                    }))!;
+                    continue;
+                }
+                state = NextState(await AdvanceAsync(state))!;
             }
-            state = NextState(await AdvanceAsync(state))!;
         }
-        Assert.True(seen > 0, "no temptation room was reached in 400 steps");
+        Assert.Fail("no temptation room was reached in four runs");
     }
 
     [SkippableFact]
