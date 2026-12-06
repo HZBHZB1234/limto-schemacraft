@@ -63,6 +63,9 @@ public sealed class LimtoEngine
     private readonly IRewardSink _rewards;
     private readonly Func<DateTimeOffset> _clock;
 
+    /// <summary>The printed pack odds (cost lines, E.G.O tiers, label guarantee).</summary>
+    private readonly PackOdds _odds;
+
     public LimtoEngine(StaticBundle tables, RunStore store, IRewardSink? rewards = null,
         Func<DateTimeOffset>? clock = null)
     {
@@ -71,6 +74,7 @@ public sealed class LimtoEngine
         _maps = new MapGenerator(tables);
         _rewards = rewards ?? new NoopRewardSink();
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _odds = new PackOdds(tables);
     }
 
     public StaticBundle Tables => _tables;
@@ -733,10 +737,38 @@ public sealed class LimtoEngine
             var targets = req.cardIndex < 0
                 ? Enumerable.Range(0, cards.Count).ToList()
                 : new List<int> { req.cardIndex };
+            var pack = _tables.PackDefinition(label.packId);
+            var slots = run.pending.cardSlots ?? new List<WirePackCardSlot>();
             foreach (var idx in targets)
             {
                 if (idx < 0 || idx >= cards.Count) continue;
-                cards[idx] = DrawCard(run, label.packId, cards[idx].cardType, cards[idx].sinnerId);
+                // A reroll keeps the slot's role: a LABEL slot stays in the label pool, a REST
+                // slot keeps the free-slot split, an E.G.O slot rolls a new E.G.O tier. The
+                // other cards stay excluded, so a reroll cannot introduce a duplicate.
+                var exclude = cards.Where((_, j) => j != idx).Select(c => c.id).ToHashSet();
+                if (cards[idx].cardType == LimtoCardType.Ego)
+                {
+                    var egoId = _odds.DrawEgo(run.Rng, pack, label.grade, exclude);
+                    cards[idx] = new WirePackCard
+                    {
+                        cardType = LimtoCardType.Ego,
+                        id = egoId,
+                        sinnerId = SinnerOf(egoId),
+                    };
+                    continue;
+                }
+
+                var kind = idx < slots.Count ? slots[idx].kind : "LABEL";
+                var pool = kind == "LABEL" ? _odds.LabelPool(pack) : FreeSlotPool(run, pack);
+                var row = _odds.DrawPersonality(run.Rng, pool, label.grade, exclude);
+                if (row is null) continue;
+                cards[idx] = new WirePackCard
+                {
+                    cardType = LimtoCardType.Personality,
+                    id = row.personalityId,
+                    sinnerId = SinnerOf(row.personalityId),
+                    sync = 1,
+                };
             }
             run.rerollChance--;
             run.packStats.rerollChanceSpent++;
@@ -1215,15 +1247,65 @@ public sealed class LimtoEngine
         };
     }
 
+    /// <summary>
+    /// Opens one pack: the personality slots are filled by the printed cost odds, the first
+    /// `labelGuaranteeCount` of them (random positions) from the pack's own label pool and the
+    /// rest 30% label / 70% whole catalogue, and the E.G.O slots by the per-grade tier table.
+    ///
+    /// The captured shapes this reproduces (docs/PACK-ODDS.md):
+    ///   * keyword packs always carry exactly `min(3, personalityCards)` `LABEL` slots, in
+    ///     random positions — a 5-card pack is `RRLLL`/`RLLLR`/`LRLRL`… and never `LLLLL`;
+    ///   * affiliation packs carry one guaranteed label card, sinner packs none (their pool is
+    ///     the sinner, so every slot is `REST` and still matches);
+    ///   * no pack ever repeats a personality (10 894 / 10 894 captured packs).
+    /// </summary>
     private WirePendingChoice BuildPack(RunState run, int roomId, WireRoomPack chosen, int packIndex)
     {
-        var cards = new List<WirePackCard>();
-        for (var i = 0; i < chosen.personalityCards; i++)
-            cards.Add(DrawCard(run, chosen.packId, LimtoCardType.Personality, null));
-        for (var i = 0; i < chosen.egoCards; i++)
-            cards.Add(DrawCard(run, chosen.packId, LimtoCardType.Ego, null));
+        var pack = _tables.PackDefinition(chosen.packId);
+        var labelPool = _odds.LabelPool(pack);
 
-        var slots = cards.Select(c => new WirePackCardSlot { kind = cardSlotKind(c) }).ToList();
+        var guarantee = Math.Min(_odds.Guarantee(pack, chosen.grade), chosen.personalityCards);
+        var positions = Enumerable.Range(0, chosen.personalityCards).ToList();
+        run.Rng.Shuffle(positions);
+        var guaranteed = positions.Take(Math.Max(0, guarantee)).ToHashSet();
+
+        var cards = new List<WirePackCard>();
+        var slots = new List<WirePackCardSlot>();
+        var used = new HashSet<int>();
+
+        for (var i = 0; i < chosen.personalityCards; i++)
+        {
+            // Guaranteed slots come from the label pool; a free slot of a *keyword* pack keeps a
+            // 30% label preference (measured), while an affiliation pack draws free slots from
+            // the catalogue and a sinner pack always stays inside its own pool.
+            var fromLabel = guaranteed.Contains(i);
+            var pool = fromLabel ? labelPool : FreeSlotPool(run, pack);
+
+            var row = _odds.DrawPersonality(run.Rng, pool, chosen.grade, used);
+            if (row is null) continue;
+            used.Add(row.personalityId);
+            cards.Add(new WirePackCard
+            {
+                cardType = LimtoCardType.Personality,
+                id = row.personalityId,
+                sinnerId = SinnerOf(row.personalityId),
+                sync = 1,
+            });
+            slots.Add(new WirePackCardSlot { kind = fromLabel ? "LABEL" : "REST" });
+        }
+
+        for (var i = 0; i < chosen.egoCards; i++)
+        {
+            var egoId = _odds.DrawEgo(run.Rng, pack, chosen.grade, used);
+            used.Add(egoId);
+            cards.Add(new WirePackCard
+            {
+                cardType = LimtoCardType.Ego,
+                id = egoId,
+                sinnerId = SinnerOf(egoId),
+            });
+            slots.Add(new WirePackCardSlot { kind = "EGO" });
+        }
 
         return new WirePendingChoice
         {
@@ -1244,9 +1326,19 @@ public sealed class LimtoEngine
             cardSlotRerollCost = _tables.Dials.Pack.SwapCostBase,
             cardSlots = slots,
         };
+    }
 
-        static string cardSlotKind(WirePackCard c) =>
-            c.cardType == LimtoCardType.Ego ? "EGO" : "LABEL";
+    /// <summary>
+    /// The pool a *free* (non-guaranteed) personality slot draws from: a sinner pack stays in
+    /// its own pool, a keyword pack prefers its label pool 30% of the time (the measured
+    /// split), an affiliation pack draws the plain catalogue.
+    /// </summary>
+    private List<PersonalityRow> FreeSlotPool(RunState run, PackDefinitionRow? pack)
+    {
+        if (!PackOdds.HasLabel(pack)) return _odds.PackPool(pack);
+        if (PackOdds.IsKeyword(pack) && run.Rng.Chance(Calibration.FreeSlotLabelShare))
+            return _odds.LabelPool(pack);
+        return _tables.Catalog?.personalityList ?? new List<PersonalityRow>();
     }
 
     /// <summary>
@@ -1287,11 +1379,34 @@ public sealed class LimtoEngine
         };
     }
 
+    /// <summary>
+    /// Candidate cards for a non-pack reward (elite `CHANGE_PERSONALITY` / `NEW_PERSONALITY`,
+    /// the event's swap effect). These are not a pack: the 4 110 captured candidates spread
+    /// over the whole catalogue — every keyword's members appear at the same per-member rate
+    /// (~21 each) and no COST 0 card ever appears — so the draw is the catalogue minus the
+    /// cost-0 starters, without repeats inside one offer.
+    /// </summary>
     private List<WirePackCard> DrawCards(RunState run, int count)
     {
+        var pool = (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
+            .Where(p => p.cost > 0)
+            .ToList();
+        if (pool.Count == 0) pool = _tables.Catalog?.personalityList ?? new List<PersonalityRow>();
+
         var cards = new List<WirePackCard>();
+        var used = new HashSet<int>();
         for (var i = 0; i < count; i++)
-            cards.Add(DrawCard(run, 101, LimtoCardType.Personality, null));
+        {
+            var row = _odds.DrawPersonality(run.Rng, pool, run.section, used) ?? pool[0];
+            used.Add(row.personalityId);
+            cards.Add(new WirePackCard
+            {
+                cardType = LimtoCardType.Personality,
+                id = row.personalityId,
+                sinnerId = SinnerOf(row.personalityId),
+                sync = 1,
+            });
+        }
         return cards;
     }
 
@@ -1515,63 +1630,6 @@ public sealed class LimtoEngine
     }
 
     // ── card drawing / roster mutation ────────────────────────────────────────
-
-    private WirePackCard DrawCard(RunState run, int packId, string cardType, int? keepSinner)
-    {
-        var def = _tables.PackDefinition(packId);
-        if (cardType == LimtoCardType.Ego)
-        {
-            var egos = def is { egoIds.Count: > 0 }
-                ? def.egoIds
-                : _tables.Catalog?.egoIds ?? new List<int>();
-            var egoId = egos.Count > 0 ? run.Rng.Pick(egos) : 20101;
-            return new WirePackCard
-            {
-                cardType = LimtoCardType.Ego,
-                id = egoId,
-                sinnerId = SinnerOf(egoId),
-            };
-        }
-
-        var candidates = _tables.Catalog?.personalityList ?? new List<PersonalityRow>();
-
-        // PACK_COST_WEIGHTED draws from the pack's own pool: pack 101 is Combustion and lists
-        // its 29 personalities explicitly. Label matching is only the fallback for a pack
-        // whose list is missing.
-        if (def is { personalityIds.Count: > 0 })
-        {
-            var owned = def.personalityIds.ToHashSet();
-            var pool = candidates.Where(p => owned.Contains(p.personalityId)).ToList();
-            if (pool.Count > 0) candidates = pool;
-        }
-        else if (def is not null && string.Equals(def.labelKind, "KEYWORD", StringComparison.OrdinalIgnoreCase))
-        {
-            var matched = candidates
-                .Where(p => p.keywords.Contains(def.labelCode, StringComparer.OrdinalIgnoreCase))
-                .ToList();
-            if (matched.Count > 0) candidates = matched;
-        }
-        else if (def is not null && string.Equals(def.labelKind, "ASSOCIATION", StringComparison.OrdinalIgnoreCase))
-        {
-            var matched = candidates
-                .Where(p => p.associations.Contains(def.labelCode, StringComparer.OrdinalIgnoreCase))
-                .ToList();
-            if (matched.Count > 0) candidates = matched;
-        }
-
-        if (candidates.Count == 0) candidates = new List<PersonalityRow> { new() { personalityId = 10101 } };
-        var row = keepSinner is { } sinner
-            ? candidates.FirstOrDefault(p => SinnerOf(p.personalityId) == sinner) ?? run.Rng.Pick(candidates)
-            : run.Rng.Pick(candidates);
-
-        return new WirePackCard
-        {
-            cardType = LimtoCardType.Personality,
-            id = row.personalityId,
-            sinnerId = SinnerOf(row.personalityId),
-            sync = 1,
-        };
-    }
 
     private void TakePersonality(RunState run, WirePackCard card, List<int>? dropSinnerIds)
     {

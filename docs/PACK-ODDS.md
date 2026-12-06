@@ -198,25 +198,56 @@ ASSOCIATION 包的自由槽只按全目录（实测 5.8%，全目录占比 2–5
   `(3,1,2,1) 5929`、`(5,2,0,0) 2646`、`(5,2,2,1) 984`、`(2,1,5,2) 565`、
   `(7,3,0,0) 528`、`(0,0,5,2) 206`、`(0,0,7,3) 36` —— 与 dials 的 Mix 行一一对应。
 
-## 四、我们当前实现的偏差（玩家可见）
+## 四、修之前的偏差（已闭环，D-29…D-33）
 
-| 编号 | 现象 | 我们现在 | 应该 |
+| 编号 | 现象 | 修之前 | 现在 |
 |---|---|---|---|
-| D-29 | 开出来的经费分布和卡包上写的概率不符 | `DrawCard` 在包的池子里**均匀**抽，完全不用等级权重 | 按 `ValueByGrade×CostAppearanceMultiplier` 的 tier 权重抽 |
+| D-29 | 开出来的经费分布和卡包上写的概率不符 | `DrawCard` 在包的池子里**均匀**抽，完全不用等级权重 | `PackOdds.TierWeights` 按 `ValueByGrade×CostAppearanceMultiplier` 抽 |
 | D-30 | "必出体系"看不出来 / 标签卡凑不齐 | 一个保底卡都不发；人格卡槽位一律 `LABEL` | 先发 `min(guarantee, 人格槽)` 张标签卡（随机位置，标 `LABEL`），其余标 `REST` |
 | D-31 | 房间里 6 个包等级全一样 | `PickPackGrade` 每房掷一次，6 包共用 | 每个包各自掷（语料 96% 的房间 ≥2 种等级） |
 | D-32 | E.G.O 卡分布不对 | 在包的 EGO 池里均匀抽 | 按等级的 EGO 阶权重（语料六行）抽，阶不齐时用 `tierFallbackOffsets` 兜底 |
 | D-33 | KEYWORD 包自由槽几乎抽不到同体系 | 自由槽在全目录均匀抽 | 0.3×标签池 + 0.7×全目录（按 tier 权重） |
 
-## 五、修复计划
+## 五、实现与真机验收
 
-1. `Core/PackOdds.cs`：把 `TierWeights(grade)`、`EgoWeights(grade)`、`Guarantee(pack, grade)`、
-   `PoolOf(pack)`、`LabelOf(pack)` 从 dials/catalog 直接算出来（与客户端同一套公式）。
-2. `BuildPack`：先定保底槽（`min(guarantee, personalityCards)`，位置随机，`kind=LABEL`），
-   其余槽 `0.3` 标签池 / `0.7` 全目录，`kind=REST`；人格不重复（最多重试 8 次）。
-   EGO 卡按 `EgoWeights(grade)` 先掷阶再在池里挑同阶，阶不齐时按 `tierFallbackOffsets` 就近。
-3. `BuildPacks`：每个包各自 `PickPackGrade`（保留 `gradeList` 白名单），而不是整房一个等级。
-4. 门禁（`MechanicsTests` + `limto_pack_odds.py` 对齐）：经费分布按等级对齐显示值
-   （±3pp，池子归一）、`LABEL` 槽数 = `min(guarantee, 人格槽)`、逐包等级分布、
-   EGO 阶分布、包内无重复。
-5. `limto_compare.py` 增加"卡包"一节，把上面这些数字和环境一起打分。
+代码：
+
+- `src/LimtoSchemaCraft.Core/Gen/PackOdds.cs` —— 打印用的经费/EGO 概率、保底张数、标签池与
+  整目录池、按 tier 权重的人格抽样、按阶的 EGO 抽样（`tierFallbackOffsets` 兜底）。
+- `LimtoEngine.BuildPack` —— 保底槽位置随机标 `LABEL`；自由槽按 `FreeSlotPool`
+  （keyword 0.3 标签池 / 其余全目录；sinner 恒在自家池）；EGO 槽按阶；包内人格不重复。
+  卡牌重掷（`RerollLimtoPackCard`）沿用同一套规则，保持槽位角色。
+- `MapGenerator.BuildPacks` —— 每个包独立掷等级（dials 的段权重即实测边际），
+  `room.packGrade` 取第一个包的等级（语料里它永远等于某个包的等级）。
+- `LimtoEngine.DrawCards` —— 非卡包奖励（精英换人/事件换人）改成"全目录减 COST 0"，
+  不再是写死的 106 号（燃烧）池。
+- `Calibration` —— `EgoTierByPackGrade`（六行实测）、`FreeSlotLabelShare = 0.3`。
+
+门禁（`dotnet test`，52/52 绿）：
+
+- `TheCostLinesOfAPackAreTheOnesTheTipPrints`：六行显示值逐格钉死（±0.06pp），
+  且 4 万次抽样与显示值差 <1.5pp。
+- `EveryPackShipsItsGuaranteeAsLabelSlots`：`LABEL` 槽数 = `min(guarantee, 人格槽)`、
+  `LABEL` 卡确实带该标签、EGO 槽数 = `egoCards`、包内无重复。
+- `TheEgoTiersOfAPackFollowTheCorpusTable`：六行 EGO 阶实测表，2 万次抽样 ±2.5pp。
+- `EveryPackRollsItsOwnGrade_AndOnlyAtAGradeItDefines`：300 张图，逐包等级落在
+  `gradeList` 内、段边际与 dials 差 <8pp、>80% 的房间混等级。
+- `PackCardsComeFromThePackPoolOrTheCatalogue`：`LABEL` 槽卡必在包池内，人格卡必在目录内。
+
+真机（`tools/limto_pack_odds.py --base http://127.0.0.1:5392 --runs 10`，131 次开包）：
+
+| 指标 | 语料 | 我们 |
+|---|---|---|
+| 一房 1/2/3 种等级 | 3.7 / 55.1 / 38.7% | 5.6 / 60.8 / 29.0% |
+| 逐包等级 s1 | 64.0 / 32.2 / 3.8% | 63.7 / 34.5 / 1.8% |
+| 逐包等级 s5 | 78.1 / 17.6 / 2.8 / 1.6% | 78.2 / 14.1 / 5.1 / 2.6% |
+| 等级 1 经费 c0/c1/c2 | 23.7 / 41.9 / 33.5% | 21.0 / 40.3 / 37.9% |
+| 等级 3 经费 c2/c3/c4 | 18.2 / 63.9 / 7.1% | 18.5 / 62.4 / 10.2% |
+| LABEL 槽 = 保底 | 100% | 100% |
+| LABEL 槽命中标签 | 98.5%（kw）/ 93.4%（assoc） | 100% / 100% |
+| 自由槽命中标签（kw / assoc） | 46.4% / 5.8% | 39.4% / 6.7% |
+| 包内重复人格 | 0 / 10 894 | 0 / 131 |
+
+剩下的残差记在 `docs/DRIFT.md` D-34（房间等级相关性、ASSOCIATION 的额外 LABEL 槽、
+EGO 阶小样本偏差）。
+

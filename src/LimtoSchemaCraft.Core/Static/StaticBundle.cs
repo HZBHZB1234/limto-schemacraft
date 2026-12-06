@@ -37,6 +37,23 @@ public sealed class StaticBundle
     public DialsBundle Dials { get; private set; } = new();
     public string Root { get; private set; } = "";
 
+    /// <summary>`ego` table: ego id → E.G.O tier (1 ZAYIN … 5 ALEPH). A pack draw picks the
+    /// tier first (the printed E.G.O lines) and then an E.G.O of that tier from the pack's own
+    /// pool, so the tier has to be readable per id. Empty when the table is missing, in which
+    /// case the pack draw falls back to "any E.G.O in the pool".</summary>
+    public Dictionary<int, int> EgoTier { get; } = new();
+
+    /// <summary>The E.G.O tier names in ascending order; the index + 1 is the tier.</summary>
+    public static readonly string[] EgoTierNames = { "ZAYIN", "TETH", "HE", "WAW", "ALEPH" };
+
+    public static int EgoTierOfName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return 0;
+        for (var i = 0; i < EgoTierNames.Length; i++)
+            if (string.Equals(EgoTierNames[i], name, StringComparison.OrdinalIgnoreCase)) return i + 1;
+        return 0;
+    }
+
     /// <summary>True when the tuning sheet was found. Without it the engine falls back to
     /// the sheet defaults in <see cref="Dials"/>, which are the shipped values.</summary>
     public bool DialsAvailable { get; private set; }
@@ -78,6 +95,7 @@ public sealed class StaticBundle
 
         bundle.ReadMentalBounds(baseDir);
         bundle.ReadDials(baseDir);
+        bundle.ReadEgoTiers(baseDir);
 
         foreach (var (name, present) in new[]
                  {
@@ -290,6 +308,56 @@ public sealed class StaticBundle
             _diagnostics.Add($"{Path.GetFileName(file)}: {name} unreadable: {e.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads `ego` (ego id → `egoType`) so a pack can draw an E.G.O *tier* and then an E.G.O
+    /// of that tier. The table is grouped as `ego/ego-1.json … ego-12.json` in a staged
+    /// checkout and flat as `ego-1.json …` on a real install; the sibling tables sharing the
+    /// prefix (`ego-gift`, `ego-empty`, `ego-gift-mirrordungeon`) must not be read as egos.
+    /// </summary>
+    private void ReadEgoTiers(string baseDir)
+    {
+        var files = new List<string>();
+        var folder = Path.Combine(baseDir, "ego");
+        if (Directory.Exists(folder))
+        {
+            files.AddRange(Directory.EnumerateFiles(folder, "*.json").OrderBy(f => f));
+        }
+        else
+        {
+            string[] siblings = { "ego-gift", "ego-empty" };
+            files.AddRange(Directory.EnumerateFiles(baseDir, "ego-*.json")
+                .Where(f =>
+                {
+                    var name = Path.GetFileName(f);
+                    return !siblings.Any(s => name!.StartsWith(s, StringComparison.Ordinal));
+                })
+                .OrderBy(f => f));
+        }
+
+        foreach (var file in files)
+        {
+            try
+            {
+                var node = JsonNode.Parse(File.ReadAllText(file));
+                if (node?["list"] is not JsonArray list) continue;
+                foreach (var item in list)
+                {
+                    var row = item?.Deserialize<EgoRow>(TableJson.Options);
+                    if (row is null || row.id == 0) continue;
+                    var tier = EgoTierOfName(row.egoType);
+                    if (tier > 0) EgoTier[row.id] = tier;
+                }
+            }
+            catch (Exception e)
+            {
+                _diagnostics.Add($"{Path.GetFileName(file)}: ego table unreadable: {e.Message}");
+            }
+        }
+
+        if (EgoTier.Count == 0)
+            _diagnostics.Add("no ego table: E.G.O cards fall back to the pack pool without a tier");
     }
 
     private static int? FindNumber(JsonNode? node, string lowerName)    {

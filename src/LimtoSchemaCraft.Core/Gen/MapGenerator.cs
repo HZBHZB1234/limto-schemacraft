@@ -963,8 +963,13 @@ public sealed class MapGenerator
                 case LimtoRoomType.Normal:
                 case LimtoRoomType.Elite:
                     room.enemySetId = PickEnemySet(rng, room.type, section);
-                    room.packGrade = PickPackGrade(rng, section, room.type == LimtoRoomType.Elite);
-                    room.packs = BuildPacks(rng, room.packGrade.Value, room.type == LimtoRoomType.Elite);
+                    room.packs = BuildPacks(rng, section, room.type == LimtoRoomType.Elite);
+                    // The wire carries a room-level `packGrade` that is always one of its own
+                    // packs' grades (min 52% / max 33% / in-range 15% of 7 733 captured rooms),
+                    // so the room simply reports the first pack's grade.
+                    room.packGrade = room.packs.Count > 0
+                        ? room.packs[0].grade
+                        : PickPackGrade(rng, section, room.type == LimtoRoomType.Elite);
                     if (room.type == LimtoRoomType.Elite)
                     {
                         var pool = eliteEffects
@@ -1170,19 +1175,35 @@ public sealed class MapGenerator
     /// wire. Each pack's (cards,keep) quadruple comes from `LimtoPackDials.MixNormal` /
     /// `MixElite` with the per-segment weight row, so `selectCount` lands on
     /// `PackKeepNormal`+`egoKeep` = 2 or 3 exactly as captured.
+    ///
+    /// Every pack rolls its *own* grade from `GradeWeightsNormalBySegment` /
+    /// `GradeWeightsBySegment`: 96% of captured rooms show two or more distinct pack grades and
+    /// only 3.7% show one, so a single room-wide grade (what this used to do) is the exception,
+    /// not the rule. The dials row is also the measured per-pack marginal (s1 64/32/3.8 vs dial
+    /// 67/30/3), which is why the grade is drawn directly instead of "base + jitter" — a jitter
+    /// on top of the same marginal over-spreads the tail. A pack is only offered at a grade its
+    /// own `gradeList` lists (46 439 / 46 440 captured packs obey this).
     /// </summary>
-    private List<WireRoomPack> BuildPacks(Rng rng, int grade, bool elite)
+    private List<WireRoomPack> BuildPacks(Rng rng, int section, bool elite)
     {
         var defs = _tables.Catalog?.packDefinitionList ?? new List<PackDefinitionRow>();
-        var section = Math.Clamp(grade, 1, 5);
+        section = Math.Clamp(section, 1, 5);
         var packs = new List<WireRoomPack>();
         for (var i = 0; i < Math.Max(1, _tables.Dials.Scenario.RoomPackListSize); i++)
         {
+            var packGrade = PickPackGrade(rng, section, elite);
+
             // The label mix is measured, not uniform: 72% KEYWORD (101-107), 22% ASSOCIATION
             // (2xx) and 6% SINNER (3xx) of all captured `roomPacks`, which is exactly
             // `AffiliationPackChance` 0.2 and `SinnerPackChance` 0.05. Drawing uniformly over
             // every pack that has the grade produced 16% keyword instead of 72%.
-            var available = defs.Where(d => d.gradeList.Any(g => g.grade == grade)).ToList();
+            var available = defs.Where(d => d.gradeList.Any(g => g.grade == packGrade)).ToList();
+            if (available.Count == 0)
+            {
+                // No pack defines this grade: fall back to the closest grade that has any.
+                packGrade = NearestDefinedGrade(packGrade, defs);
+                available = defs.Where(d => d.gradeList.Any(g => g.grade == packGrade)).ToList();
+            }
             if (available.Count == 0) available = defs;
             var affiliation = _tables.Dials.Map.AffiliationPackChance;
             var sinner = _tables.Dials.Map.SinnerPackChance;
@@ -1201,7 +1222,7 @@ public sealed class MapGenerator
             packs.Add(new WireRoomPack
             {
                 packId = def?.id ?? 101,
-                grade = grade,
+                grade = packGrade,
                 personalityCards = personalityCards,
                 personalityKeep = personalityKeep,
                 egoCards = egoCards,
@@ -1209,5 +1230,16 @@ public sealed class MapGenerator
             });
         }
         return packs;
+    }
+
+    /// <summary>The grade closest to <paramref name="grade"/> that at least one pack defines.</summary>
+    private static int NearestDefinedGrade(int grade, List<PackDefinitionRow> defs)
+    {
+        var defined = defs.SelectMany(d => d.gradeList).Select(g => g.grade).Distinct().OrderBy(g => g).ToList();
+        if (defined.Count == 0) return grade;
+        var best = defined[0];
+        foreach (var candidate in defined)
+            if (Math.Abs(candidate - grade) < Math.Abs(best - grade)) best = candidate;
+        return best;
     }
 }

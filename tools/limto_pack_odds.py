@@ -390,6 +390,96 @@ def scan_corpus():
     return static, corpus
 
 
+# ── live server side (same extractor, so the tables are comparable) ─────────
+def scan_server(base, runs):
+    """Plays real runs on a running server and feeds the same Corpus accumulator."""
+    import urllib.request
+
+    static = Static(load_tables())
+    corpus = Corpus()
+
+    def call(op, params=None):
+        body = json.dumps({"parameters": params}).encode()
+        req = urllib.request.Request(f"{base.rstrip('/')}/api/{op}", data=body,
+                                     headers={"Content-Type": "application/json"},
+                                     method="POST")
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode())
+
+    def ok(op, params=None):
+        payload = call(op, params)
+        return payload.get("result") if payload.get("state") == "ok" else None
+
+    def state_of(result):
+        if isinstance(result, dict) and isinstance(result.get("state"), dict):
+            return result["state"]
+        run = (result or {}).get("run") if isinstance(result, dict) else None
+        return (run or {}).get("state")
+
+    def retire():
+        info = ok("GetLimtoChessInfo", {"runningId": 1})
+        st = state_of(info) if info else None
+        if not st:
+            return
+        if st.get("status") not in (5, 6, 7):
+            ok("GiveUpLimtoChess", {"runningId": 1, "seq": st["seq"]})
+        info = ok("GetLimtoChessInfo", {"runningId": 1})
+        st = state_of(info) if info else None
+        if st:
+            ok("AcquireLimtoChessReward", {"runningId": 1, "seq": st["seq"]})
+
+    for _ in range(runs):
+        retire()
+        started = ok("StartLimtoChess", {"runningId": 1, "startPersonalityIds": [],
+                                         "isAutoSelect": True, "deckId": 0})
+        st = state_of(started)
+        if not st:
+            break
+        steps = 0
+        while st and st.get("status") not in (5, 6, 7) and steps < 700:
+            steps += 1
+            pending = st.get("pending") or {}
+            if pending.get("kind") == "PACK":
+                corpus.opening(pending, static)
+            elif pending.get("kind") == "PACK_OFFER":
+                section = st.get("section") or 0
+                if section:
+                    corpus.room(pending, static, section)
+            status, seq = st["status"], st["seq"]
+            if status == 1:
+                r = ok("RollLimtoChessDice", {"runningId": 1, "seq": seq})
+            elif status == 2:
+                r = ok("MoveLimtoChessRoom", {
+                    "runningId": 1, "seq": seq,
+                    "roomId": st["lastRoll"]["reachableRoomIds"][-1]})
+            elif status == 3:
+                r = ok("EndLimtoChessBattle", {
+                    "runningId": 1, "seq": seq, "isWin": True, "mpList": [],
+                    "damageList": [], "formationOrder": [], "retryCount": 0,
+                    "isGiveUp": False})
+            elif not pending:
+                r = ok("SelectLimtoChessTemptation", {
+                    "runningId": 1, "seq": seq, "isAccept": False, "slotIndex": 0})
+            elif pending.get("kind") == "SECTION_BOSS_REWARD":
+                r = ok("SelectLimtoChessSectionBossReward", {
+                    "runningId": 1, "seq": seq, "giftIndex": 0, "optionIndex": 0,
+                    "targetGiftIds": [], "targetSinnerIds": [], "cardIndex": 0,
+                    "rosterDropSinnerIds": [], "packSinnerId": 0})
+            else:
+                picks = (list(range(pending.get("selectCount") or 1))
+                         if pending.get("kind") == "PACK" else [0])
+                r = ok("SelectLimtoChessChoice", {
+                    "runningId": 1, "seq": seq, "kind": pending.get("kind"),
+                    "selectedIndexes": picks, "shardIndexes": [],
+                    "targetSinnerIds": [], "targetGiftIds": [], "cardIndex": 0,
+                    "rosterDropSinnerIds": []})
+            if not r:
+                break
+            st = state_of(r)
+    retire()
+    return static, corpus
+
+
 def print_corpus(static: Static, c: Corpus):
     print()
     print(f"== what the corpus dealt ({c.openings} packed openings, {c.rooms} pack rooms) ==")
@@ -481,7 +571,11 @@ def print_corpus(static: Static, c: Corpus):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--corpus", action="store_true")
+    ap.add_argument("--corpus", action="store_true",
+                    help="also score the captured corpus")
+    ap.add_argument("--base", default="",
+                    help="also play runs on a live server and score it the same way")
+    ap.add_argument("--runs", type=int, default=8)
     args = ap.parse_args()
 
     static = Static(load_tables())
@@ -490,8 +584,12 @@ def main() -> int:
         result = scan_corpus()
         if result is None:
             print("\n(no corpus at CAPTURE_ROOT)", file=sys.stderr)
-            return 0
-        print_corpus(*result)
+        else:
+            print_corpus(*result)
+    if args.base:
+        print()
+        print(f"########## our server ({args.base}, {args.runs} runs) ##########")
+        print_corpus(*scan_server(args.base, args.runs))
     return 0
 
 

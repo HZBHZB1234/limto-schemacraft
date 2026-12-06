@@ -195,6 +195,59 @@ public class MapGeneratorTests
     }
 
     [SkippableFact]
+    public void EveryPackRollsItsOwnGrade_AndOnlyAtAGradeItDefines()
+    {
+        // Captured `PACK_OFFER`s: only 3.7% of rooms have all six packs on one grade (55% have
+        // two, 39% three), and a pack is offered only at a grade its own `gradeList` lists
+        // (46 439 / 46 440). The per-pack marginal is the segment row of the dials.
+        var bundle = TestData.RequireBundle();
+        var bySection = new Dictionary<int, Dictionary<int, int>>();
+        var packsBySection = new Dictionary<int, int>();
+        var rooms = 0;
+        var mixedRooms = 0;
+
+        foreach (var map in Maps())
+        {
+            foreach (var room in map.rooms)
+            {
+                if (room.type is not (LimtoRoomType.Normal or LimtoRoomType.Elite)) continue;
+                if (room.packs.Count == 0) continue;
+                rooms++;
+                if (room.packs.Select(p => p.grade).Distinct().Count() > 1) mixedRooms++;
+                foreach (var pack in room.packs)
+                {
+                    var def = bundle.PackDefinition(pack.packId);
+                    Assert.NotNull(def);
+                    Assert.Contains(def!.gradeList, g => g.grade == pack.grade);
+                    if (!bySection.TryGetValue(room.section, out var counts))
+                        bySection[room.section] = counts = new Dictionary<int, int>();
+                    counts[pack.grade] = counts.GetValueOrDefault(pack.grade) + 1;
+                    packsBySection[room.section] = packsBySection.GetValueOrDefault(room.section) + 1;
+                }
+            }
+        }
+
+        // Rooms do mix grades: the corpus has 96% mixed, so anything below 80% means the room
+        // is back to one grade for all six packs.
+        Assert.True(mixedRooms > rooms * 0.8, $"only {mixedRooms}/{rooms} rooms mix pack grades");
+
+        foreach (var (section, counts) in bySection)
+        {
+            var weights = bundle.Dials.Map.GradeWeightsNormalBySegment[
+                Math.Clamp(section, 1, bundle.Dials.Map.GradeWeightsNormalBySegment.Count) - 1];
+            var total = weights.Sum();
+            var n = packsBySection[section];
+            for (var grade = 1; grade <= 6; grade++)
+            {
+                var want = weights[grade - 1] / (double)total;
+                var got = counts.GetValueOrDefault(grade) / (double)n;
+                Assert.True(Math.Abs(got - want) < 0.08,
+                    $"s{section} grade {grade}: {got:P1} vs dial {want:P1}");
+            }
+        }
+    }
+
+    [SkippableFact]
     public void EnemySetsComeFromTheCatalogPoolForTheirRoomTypeAndSection()
     {
         var bundle = TestData.RequireBundle();

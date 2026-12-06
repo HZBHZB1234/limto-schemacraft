@@ -65,7 +65,7 @@ src/LimtoSchemaCraft.Core/    纯逻辑引擎，零外部依赖（不引用 Open
 src/LimtoSchemaCraft.Plugin/  IPlugin 外壳：15 个路由 + 信封 + 状态持久化
 tests/                        xunit：可重放地图、seq 不变量、pending 分派、结算公式、分布门禁
 tools/                        抓包语料 → 统计校准 / 协议 schema / 真机 HTTP 冒烟（Python，stdlib only）
-docs/                         契约、生成器规范、漂移记录
+docs/                         契约、生成器规范、卡包概率（PACK-ODDS）、漂移记录
 data/calibration.json         语料聚合基线（数据，不是代码常量）
 data/wire-schema.json         真机响应 schema（每端点每个对象路径的字段集合），协议门禁用
 ```

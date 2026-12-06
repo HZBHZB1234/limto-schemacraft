@@ -128,6 +128,14 @@ public sealed class RewardDials
 public sealed class PackDials
 {
     public List<List<double>> ValueByGrade = new();
+
+    /// <summary>
+    /// `CostAppearanceMultiplier` — the second factor of the printed cost table:
+    /// `ValueByGrade[grade-1][tier-1] * CostAppearanceMultiplier[tier-1]`, normalised
+    /// (`LimtoPackLogic.ValueWeights`). Higher costs are rarer by this factor.
+    /// </summary>
+    public List<double> CostAppearanceMultiplier = new() { 1.0, 0.833, 0.66, 0.333, 0.166, 0.125 };
+
     public List<List<int>> MixNormal = new();
     public List<List<int>> MixElite = new();
     public List<List<double>> MixWeightsNormalBySegment = new();
@@ -139,8 +147,14 @@ public sealed class PackDials
     public List<List<double>> EgoGradeOverrideByGrade = new();
     public double LabelShare = 0.7;
     public int LabelGuarantee = 3;
+
+    /// <summary>Affiliation packs promise fewer label cards than keyword packs
+    /// (`AffiliationLabelGuaranteeByGrade` = 1 for every grade).</summary>
+    public List<int> AffiliationLabelGuaranteeByGrade = new() { 1, 1, 1, 1, 1, 1 };
+
     public double LabelShareRest = 0.3;
     public double LabelFitShare = 0.45;
+    public double LabelShareRerollMin = 0.45;
     public int SwapCostBase = 1;
     public int SwapCostStep = 1;
     public int SwapCostEvery = 3;

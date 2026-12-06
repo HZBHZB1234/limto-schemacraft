@@ -137,6 +137,34 @@ public static class Calibration
     public const int RoomPackCount = 6;
     public const int OfferCount = 3;
 
+    // ── pack odds (measured; docs/PACK-ODDS.md) ──────────────────────────────
+
+    /// <summary>
+    /// E.G.O tier share per pack grade (ZAYIN, TETH, HE, WAW, ALEPH), measured over the
+    /// 17 933 E.G.O cards the corpus dealt. The dials ship only grade 2's row
+    /// (`EgoGradeOverrideByGrade[1]` = 21.5 / 76.5 / 2.0 / 0), which agrees with the
+    /// measurement — the server owns a full per-grade table and the client folds the rest for
+    /// display. These rows are that table, read back from the wire.
+    /// </summary>
+    public static readonly double[][] EgoTierByPackGrade =
+    {
+        new[] { 0.6314, 0.3610, 0.0076, 0.0000, 0.0 },
+        new[] { 0.2047, 0.7588, 0.0360, 0.0005, 0.0 },
+        new[] { 0.1012, 0.7587, 0.1399, 0.0003, 0.0 },
+        new[] { 0.0003, 0.2474, 0.7481, 0.0041, 0.0 },
+        new[] { 0.0000, 0.1007, 0.8404, 0.0589, 0.0 },
+        new[] { 0.0000, 0.0018, 0.5647, 0.4335, 0.0 },
+    };
+
+    /// <summary>
+    /// Share of a *free* (non-guaranteed) personality slot that is drawn from the pack's own
+    /// label pool rather than the whole catalogue. Measured: a keyword pack's free slots land
+    /// on the keyword 40.9–52.0%, and `0.3 + 0.7 × catalogue-share` reproduces every one of
+    /// them within 3.7pp, so the split is 0.3 label / 0.7 catalogue. Affiliation packs get no
+    /// boost — their free slots hit the affiliation only 5.8%, the plain catalogue share.
+    /// </summary>
+    public const double FreeSlotLabelShare = 0.3;
+
     // ── gate tolerances (documented in docs/GENERATOR-SPEC.md §6) ─────────────
     public const double RoomCountTolerancePp = 5.0;
     public const double TypeMixTolerancePp = 6.0;

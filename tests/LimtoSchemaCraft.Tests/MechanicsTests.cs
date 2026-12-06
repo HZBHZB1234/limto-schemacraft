@@ -1,5 +1,6 @@
 using LimtoSchemaCraft.Game;
 using LimtoSchemaCraft.Gen;
+using LimtoSchemaCraft.Static;
 using LimtoSchemaCraft.Store;
 using LimtoSchemaCraft.Wire;
 
@@ -571,9 +572,15 @@ public class MechanicsTests : IDisposable
     }
 
     [SkippableFact]
-    public async Task APackCardsComeFromThatPacksOwnPool()
+    public async Task PackCardsComeFromThePackPoolOrTheCatalogue()
     {
+        // A pack is not "only its own pool": the guaranteed LABEL slots are the pack's own
+        // cards, but a free REST slot is 30% label / 70% whole catalogue (measured), and an
+        // E.G.O slot is always from the pack's own E.G.O list. What must never happen is a
+        // personality id that is not in the catalogue at all, or an E.G.O outside the pool.
         var bundle = TestData.RequireBundle();
+        var odds = new PackOdds(bundle);
+        var catalogue = bundle.Catalog!.personalityList.Select(p => p.personalityId).ToHashSet();
         var checkedPacks = 0;
 
         for (var attempt = 0; attempt < 4; attempt++)
@@ -589,10 +596,25 @@ public class MechanicsTests : IDisposable
                     if (def is { personalityIds.Count: > 0 })
                     {
                         var pool = def.personalityIds.ToHashSet();
-                        foreach (var card in pack.cards)
+                        var egos = def.egoIds.ToHashSet();
+                        for (var i = 0; i < pack.cards.Count; i++)
                         {
-                            if (card.cardType != LimtoCardType.Personality) continue;
-                            Assert.Contains(card.id, pool);
+                            var card = pack.cards[i];
+                            if (card.cardType == LimtoCardType.Ego)
+                            {
+                                if (egos.Count > 0) Assert.Contains(card.id, egos);
+                                continue;
+                            }
+                            Assert.Contains(card.id, catalogue);
+                            if (i < pack.cardSlots!.Count && pack.cardSlots[i].kind == "LABEL")
+                                Assert.Contains(card.id, pool);
+                        }
+                        // Every LABEL slot carries a card that really has the pack's label.
+                        foreach (var (card, slot) in pack.cards.Zip(pack.cardSlots!))
+                        {
+                            if (slot.kind != "LABEL" || card.cardType != LimtoCardType.Personality)
+                                continue;
+                            Assert.True(odds.MatchesLabel(def, bundle.Personality(card.id)!));
                         }
                         checkedPacks++;
                     }
@@ -1103,8 +1125,136 @@ public class MechanicsTests : IDisposable
     }
 
 
-    /// <summary>Ends whatever run is open (give up if still live) and acquires it, so the
-    /// one-run-at-a-time rule lets the next attempt start.</summary>
+    // ── pack odds (docs/PACK-ODDS.md) ─────────────────────────────────────────
+
+    [SkippableFact]
+    public void TheCostLinesOfAPackAreTheOnesTheTipPrints()
+    {
+        // `LimtoPackLogic.ValueWeights` over `LimtoPackDials`: these are the numbers the pack
+        // tip shows, so they are pinned literally (a dial change must show up here).
+        var tables = TestData.RequireBundle();
+        var odds = new PackOdds(tables);
+        var expected = new[]
+        {
+            new[] { 0.7010, 0.2920, 0.0070, 0.0, 0.0, 0.0 },
+            new[] { 0.2051, 0.6634, 0.1274, 0.0040, 0.0, 0.0 },
+            new[] { 0.1062, 0.1644, 0.6612, 0.0657, 0.0025, 0.0 },
+            new[] { 0.0, 0.1508, 0.2219, 0.5683, 0.0558, 0.0032 },
+            new[] { 0.0, 0.0, 0.2379, 0.1951, 0.4937, 0.0732 },
+            new[] { 0.0, 0.0, 0.0, 0.3383, 0.1686, 0.4930 },
+        };
+        for (var grade = 1; grade <= 6; grade++)
+        {
+            var weights = odds.TierWeights(grade);
+            for (var tier = 0; tier < PackOdds.TopCost; tier++)
+                Assert.True(Math.Abs(weights[tier] - expected[grade - 1][tier]) < 0.0006,
+                    $"grade {grade} COST tier {tier + 1}: {weights[tier]:P3} vs {expected[grade - 1][tier]:P3}");
+        }
+
+        // And the draw honours them: an evenly stocked pool must come out at those shares.
+        var pool = new List<PersonalityRow>();
+        for (var tier = 1; tier <= PackOdds.TopCost; tier++)
+            for (var i = 0; i < 40; i++)
+                pool.Add(new PersonalityRow { personalityId = tier * 1000 + i, cost = tier });
+
+        for (var grade = 1; grade <= 6; grade++)
+        {
+            var weights = odds.TierWeights(grade);
+            var rng = new Rng(grade * 7919L);
+            var counts = new int[PackOdds.TopCost];
+            const int draws = 40_000;
+            for (var i = 0; i < draws; i++)
+            {
+                var row = odds.DrawPersonality(rng, pool, grade)!;
+                counts[PackOdds.TierOf(row.cost) - 1]++;
+            }
+            for (var tier = 0; tier < PackOdds.TopCost; tier++)
+                Assert.True(Math.Abs(counts[tier] / (double)draws - weights[tier]) < 0.015,
+                    $"grade {grade} tier {tier + 1} drawn {counts[tier] / (double)draws:P2} "
+                    + $"vs printed {weights[tier]:P2}");
+        }
+    }
+
+    [SkippableFact]
+    public void EveryPackShipsItsGuaranteeAsLabelSlots()
+    {
+        // Captured packs: a keyword pack always carries exactly min(3, personalityCards) LABEL
+        // slots in random positions, an affiliation pack one, a sinner pack none; the rest are
+        // REST, E.G.O cards are EGO slots, and no personality ever repeats inside a pack.
+        var tables = TestData.RequireBundle();
+        var odds = new PackOdds(tables);
+        var packs = new List<WirePendingChoice>();
+        var state = StartRunAsync().GetAwaiter().GetResult();
+        for (var step = 0; step < 900 && packs.Count < 10; step++)
+        {
+            if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndFail
+                or LimtoRunStatus.EndGiveUp) break;
+            if (state.status == LimtoRunStatus.Choice && state.pending?.kind == LimtoChoiceKind.Pack)
+                packs.Add(state.pending);
+            state = NextState(AdvanceAsync(state).GetAwaiter().GetResult());
+        }
+
+        Assert.NotEmpty(packs);
+        foreach (var pack in packs)
+        {
+            var def = tables.PackDefinition(pack.packLabel!.packId);
+            var grade = pack.packLabel.grade;
+            var personalityCards = pack.packDraw!.personalityCards;
+            var labelSlots = pack.cardSlots!.Count(s => s.kind == "LABEL");
+            var restSlots = pack.cardSlots!.Count(s => s.kind == "REST");
+            var egoSlots = pack.cardSlots!.Count(s => s.kind == "EGO");
+
+            Assert.Equal(pack.packDraw.egoCards, egoSlots);
+            Assert.Equal(personalityCards, labelSlots + restSlots);
+            var guarantee = Math.Min(odds.Guarantee(def, grade), personalityCards);
+            Assert.Equal(guarantee, labelSlots);
+
+            var personalityIds = new List<int>();
+            for (var i = 0; i < pack.cards!.Count; i++)
+            {
+                var card = pack.cards[i];
+                if (card.cardType != LimtoCardType.Personality) continue;
+                personalityIds.Add(card.id);
+                if (pack.cardSlots[i].kind != "LABEL") continue;
+                var row = tables.Personality(card.id)!;
+                Assert.True(odds.MatchesLabel(def!, row),
+                    $"pack {def!.id} g{grade}: LABEL slot carries {card.id}, which is not {def.labelCode}");
+            }
+            Assert.Equal(personalityIds.Count, personalityIds.Distinct().Count());
+        }
+
+        Assert.Contains(packs, p => tables.PackDefinition(p.packLabel!.packId)!.labelKind == "KEYWORD");
+    }
+
+    [SkippableFact]
+    public void TheEgoTiersOfAPackFollowTheCorpusTable()
+    {
+        // The dials ship only grade 2's E.G.O row; `Calibration.EgoTierByPackGrade` is the six-row
+        // table read back off the wire (g1 63/36/1 … g6 0/0/56/43).
+        var tables = TestData.RequireBundle();
+        var odds = new PackOdds(tables);
+        var pool = tables.EgoTier.Keys.OrderBy(id => id).ToList();
+        Assert.NotEmpty(pool);
+
+        for (var grade = 1; grade <= 6; grade++)
+        {
+            var want = Calibration.EgoTierByPackGrade[grade - 1];
+            var rng = new Rng(1000 + grade);
+            var counts = new int[5];
+            const int draws = 20_000;
+            for (var i = 0; i < draws; i++)
+            {
+                var tier = odds.TierOfEgo(odds.DrawEgo(rng, null, grade));
+                counts[Math.Clamp(tier - 1, 0, 4)]++;
+            }
+            for (var tier = 0; tier < 5; tier++)
+                Assert.True(Math.Abs(counts[tier] / (double)draws - want[tier]) < 0.025,
+                    $"grade {grade} E.G.O tier {tier + 1} drawn {counts[tier] / (double)draws:P2} "
+                    + $"vs measured {want[tier]:P2}");
+        }
+    }
+
+
     private async Task RetireRunAsync(WireRunStateView state)
     {
         if (state.status is not (LimtoRunStatus.EndClear or LimtoRunStatus.EndFail

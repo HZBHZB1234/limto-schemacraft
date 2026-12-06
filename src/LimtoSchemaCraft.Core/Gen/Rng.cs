@@ -88,8 +88,28 @@ public sealed class Rng
         return weights.Count - 1;
     }
 
-    public void Shuffle<T>(IList<T> items)
+    /// <summary>
+    /// Weighted pick with fractional weights (the pack's cost table is a normalised share, so
+    /// rounding it to ints would move the printed percentages). Non-positive weights are
+    /// skipped; -1 means "no positive weight".
+    /// </summary>
+    public int WeightedIndex(IReadOnlyList<double> weights)
     {
+        var total = 0.0;
+        for (var i = 0; i < weights.Count; i++) if (weights[i] > 0) total += weights[i];
+        if (total <= 0) return -1;
+        var roll = NextDouble() * total;
+        for (var i = 0; i < weights.Count; i++)
+        {
+            if (weights[i] <= 0) continue;
+            if (roll < weights[i]) return i;
+            roll -= weights[i];
+        }
+        for (var i = weights.Count - 1; i >= 0; i--) if (weights[i] > 0) return i;
+        return -1;
+    }
+
+    public void Shuffle<T>(IList<T> items)    {
         for (var i = items.Count - 1; i > 0; i--)
         {
             var j = NextInt(i + 1);

@@ -269,7 +269,16 @@ public sealed class PackGradeRow
     public int labelGuaranteeCount;
 }
 
-public sealed class PackDefinitionRow
+/// <summary>
+/// One row of the `ego` table — only the tier name is needed. A pack's E.G.O cards are
+/// drawn as "tier first, then an E.G.O of that tier from the pack's own pool", so the pack
+/// draw needs `ZAYIN/TETH/HE/WAW/ALEPH` per E.G.O id.
+/// </summary>
+public sealed class EgoRow
+{
+    public int id;
+    public string? egoType;
+}public sealed class PackDefinitionRow
 {
     public int id;
     public string labelKind = "";
