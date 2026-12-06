@@ -73,7 +73,9 @@ public class EngineFlowTests : IDisposable
                 Assert.NotEmpty(reachable);
                 // A player heads deeper into the section; room ids are emitted in depth
                 // order within a band, so the highest id available is the deepest choice.
-                var target = reachable[^1];
+                // A roll also legitimately lists rooms already entered, so prefer a fresh one.
+                var fresh = reachable.Where(id => !state.visitedRoomIds.Contains(id)).ToList();
+                var target = fresh.Count > 0 ? fresh[^1] : reachable[^1];
                 return await _engine.MoveAsync(new ReqMove
                 {
                     runningId = 1, seq = state.seq, roomId = target,

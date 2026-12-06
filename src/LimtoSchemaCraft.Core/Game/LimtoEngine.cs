@@ -50,6 +50,13 @@ public sealed class LimtoEngine
     private const int SectionCount = 5;
     private const int WeeklyExpLimit = 1000;
 
+    /// <summary>
+    /// How many times a lost battle may be retried before the run fails. Measured, not read from
+    /// a table: the captured `<c>EndLimtoChessBattle</c>` loses carry `retryCount` 0 and 1 with the
+    /// run still in battle and 2 with `END_FAIL` (286 / 83 / 30 samples).
+    /// </summary>
+    private const int MaxBattleRetries = 2;
+
     private readonly StaticBundle _tables;
     private readonly RunStore _store;
     private readonly MapGenerator _maps;
@@ -281,13 +288,18 @@ public sealed class LimtoEngine
             var room = run.map.Room(req.roomId);
             if (room is null) return Reply.Fail(LimtoError.InvalidState, $"no room {req.roomId}");
 
+            // A room already entered is a corridor on the way back: every captured move onto a
+            // visited room answered status 1 EXPLORE — 453/453 samples over NORMAL / ELITE /
+            // REST / EVENT / TEMPTATION / START — so it never re-opens a battle or a reward.
+            var alreadyVisited = run.visitedRoomIds.Contains(room.id);
+
             run.currentRoomId = room.id;
             run.section = Math.Clamp(room.section, 1, SectionCount);
             if (!run.visitedRoomIds.Contains(room.id)) run.visitedRoomIds.Add(room.id);
             run.lastRoll = null;
             run.seq++;
 
-            switch (room.type)
+            switch (alreadyVisited ? null : room.type)
             {
                 case LimtoRoomType.Normal:
                 case LimtoRoomType.Elite:
@@ -316,6 +328,7 @@ public sealed class LimtoEngine
                     run.temptation = BuildTemptation(run, room);
                     break;
                 default:
+                    // Also the revisit path: the room has nothing left to resolve.
                     run.status = LimtoRunStatus.Explore;
                     break;
             }
@@ -349,10 +362,13 @@ public sealed class LimtoEngine
                 {
                     run.status = LimtoRunStatus.EndGiveUp;
                 }
-                else if (req.retryCount < Math.Max(1, _tables.Main?.map.maxRetry > 0
-                             ? Math.Min(3, _tables.Main!.map.maxRetry) : 3))
+                else if (req.retryCount < MaxBattleRetries)
                 {
-                    // The client reports its own retry counter; mirror it and stay in battle.
+                    // The client's own counter decides, and two retries is the whole budget:
+                    // captured losses report retryCount 0 and 1 with the run still IN_BATTLE
+                    // (`currentBattle.retryCount` bumped to rc+1), and retryCount 2 with END_FAIL
+                    // — 286 / 83 / 30 samples, no exception. The sheet's `map.maxRetry` (30) is a
+                    // *layout* retry budget and must not be reused here.
                     run.currentBattle.retryCount = req.retryCount + 1;
                     run.stats.retryCount = (run.stats.retryCount ?? 0) + 1;
                     run.rerollCountInBattle++;
@@ -1113,42 +1129,55 @@ public sealed class LimtoEngine
         taken.Add(new WireRollPenalty { id = pick.id, section = run.section, value = value });
     }
 
+    /// <summary>
+    /// The rooms one roll may land on, straight from the captured rolls (10 172 samples):
+    ///
+    /// * **Room to room**: all 8 982 non-boss rolls offered exactly `{d ≤ value}` *within the
+    ///   current section* — including rooms already visited, which 6 784 of them did. A roll is
+    ///   "anything at most N steps away", never "anything new": revisiting is a legal move.
+    /// * **Standing on a section boss**: all 1 190 boss rolls offered only *next*-section rooms
+    ///   within `value` steps — never the boss's own section. The boss is the only way across.
+    /// </summary>
     private static List<int> Reachable(RunState run, int value)
     {
         if (run.map is null) return new List<int>();
-        // A section boss gates progress: expand through it only once it has been cleared, so a
-        // roll can never leap from one section into the next without fighting it.
-        var dist = run.map.Distances(run.currentRoomId,
-            id => !run.map.IsBoss(id) || run.visitedRoomIds.Contains(id));
-        // A destination is never a room already visited — including a cleared boss, which stays
-        // *traversable* (you may roll past it into the next section) but cannot be re-entered:
-        // the corpus shows one section-boss reward per section, ~5 per run.
-        var candidates = dist
-            .Where(kv => kv.Key != run.currentRoomId)
-            .Where(kv => !run.visitedRoomIds.Contains(kv.Key))
-            // A roll never reaches outside the current section: none of the 4 400 captured
-            // `lastRoll.reachableRoomIds` entries crossed a section boundary, even from a cleared
-            // boss room standing next to the next section's entry.
-            .Where(kv => run.map.Room(kv.Key)?.section == run.section)
-            .ToList();
+        var origin = run.map.Room(run.currentRoomId);
+        if (origin is null) return new List<int>();
 
-        var reachable = candidates
-            .Where(kv => kv.Value <= value)
+        // Only the section boss crosses: from there the destination set is the next section.
+        var targetSection = origin.type == LimtoRoomType.SectionBoss
+            ? origin.section + 1
+            : origin.section;
+
+        // No boss barrier here: a boss's only same-section neighbour is the REST room, so it can
+        // never sit on a shortest path between two same-section rooms, and nothing needs gating
+        // to stop a roll from skipping a boss — the section filter below does that.
+        var dist = run.map.Distances(origin.id);
+        var reachable = dist
+            .Where(kv => kv.Key != origin.id && kv.Value <= value)
+            .Where(kv => run.map.Room(kv.Key)?.section == targetSection)
             .Select(kv => kv.Key)
             .OrderBy(id => id)
             .ToList();
-        if (reachable.Count > 0) return reachable;
 
-        // Progress guarantee: a dead end must still offer the nearest unvisited room,
-        // otherwise a run can stall in a corner and the client has nothing to send.
-        var nearest = candidates.Where(kv => !run.visitedRoomIds.Contains(kv.Key)).ToList();
-        if (nearest.Count > 0)
-        {
-            var min = nearest.Min(kv => kv.Value);
-            return nearest.Where(kv => kv.Value == min).Select(kv => kv.Key).OrderBy(id => id).ToList();
-        }
+        // Never hand the client an empty list (a final-boss room has no next section, and a
+        // cornered player must still get an option).
+        if (reachable.Count == 0)
+            return run.map.Neighbours(origin.id).Distinct().OrderBy(id => id).ToList();
 
-        return run.map.Neighbours(run.currentRoomId).ToList();
+        // All 8 982 captured rolls offered at least one *unvisited* room, so an all-visited set
+        // is a stall, not a real answer: hand back the nearest unvisited room of the section even
+        // when it costs more than the die. The roll is spent either way, and a corner must not
+        // dead-lock the run behind the 30-roll section cap.
+        if (reachable.Any(id => !run.visitedRoomIds.Contains(id))) return reachable;
+
+        var fresh = dist
+            .Where(kv => kv.Key != origin.id && !run.visitedRoomIds.Contains(kv.Key))
+            .Where(kv => run.map.Room(kv.Key)?.section == targetSection)
+            .ToList();
+        if (fresh.Count == 0) return reachable;
+        var nearest = fresh.Min(kv => kv.Value);
+        return fresh.Where(kv => kv.Value == nearest).Select(kv => kv.Key).OrderBy(id => id).ToList();
     }
 
     // ── pending builders ──────────────────────────────────────────────────────

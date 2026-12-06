@@ -188,7 +188,11 @@ public sealed class WireSchemaConformanceTests
 
                 if (state.status == LimtoRunStatus.MoveSelect && state.lastRoll is not null)
                 {
-                    var target = state.lastRoll.reachableRoomIds.FirstOrDefault(-1);
+                    // A roll also lists rooms already entered; walking into one is a no-op
+                    // corridor, so prefer a fresh room or this probe burns the section's rolls.
+                    var target = state.lastRoll.reachableRoomIds
+                        .FirstOrDefault(id => !state.visitedRoomIds.Contains(id), -1);
+                    if (target == -1) target = state.lastRoll.reachableRoomIds.FirstOrDefault(-1);
                     var r = await engine.MoveAsync(new ReqMove
                     {
                         runningId = 1, seq = state.seq, roomId = target,

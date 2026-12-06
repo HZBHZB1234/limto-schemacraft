@@ -609,29 +609,161 @@ public class MechanicsTests : IDisposable
     // ── reachability, temptation, pack labels ─────────────────────────────────
 
     [SkippableFact]
-    public async Task ARollNeverReachesOutsideTheCurrentSection()
+    public async Task ARollOffersExactlyTheRoomsWithinItsValue()
     {
-        var state = await StartRunAsync();
-        var map = (await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }));
-        var sections = map.Ok ? As<WireGetInfoResult>(map).run!.map! : null;
-        Assert.NotNull(sections);
+        // Captured rolls (10 172): every non-boss roll offered `{d <= value}` inside the current
+        // section and nothing else (8 982/8 982); every roll made while standing on a section
+        // boss offered only the *next* section's rooms within `value` (1 190/1 190).
+        //
+        // A probe can run out of room before it has fought a section boss (the cheapest roll is
+        // not guaranteed to happen), so keep going over several runs until both shapes are seen.
+        var roomRolls = 0;
+        var bossRolls = 0;
 
-        for (var step = 0; step < 160; step++)
+        for (var attempt = 0; attempt < 6 && (roomRolls < 20 || bossRolls == 0); attempt++)
+        {
+            if (attempt > 0)
+            {
+                var live = As<WireGetInfoResult>(
+                    await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run?.state;
+                if (live is not null) await RetireRunAsync(live);
+            }
+
+            var state = await StartRunAsync();
+            var map = As<WireGetInfoResult>(
+                await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run!.map!;
+            var byId = map.rooms.ToDictionary(r => r.id);
+
+            for (var step = 0; step < 800; step++)
+            {
+                if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
+                    or LimtoRunStatus.EndFail) break;
+
+                var before = state;
+                state = NextState(await AdvanceAsync(state));
+                if (before.status != LimtoRunStatus.Explore) continue;
+
+                var origin = byId[before.currentRoomId];
+                var rolled = state.lastRoll!;
+                var targetSection = origin.type == LimtoRoomType.SectionBoss
+                    ? origin.section + 1
+                    : origin.section;
+
+                var dist = Distances(map, origin.id);
+                var pure = dist
+                    .Where(kv => kv.Key != origin.id && kv.Value <= rolled.value)
+                    .Where(kv => byId[kv.Key].section == targetSection)
+                    .Select(kv => kv.Key)
+                    .OrderBy(id => id)
+                    .ToList();
+                // An all-visited set is a stall: the engine then answers the nearest unvisited
+                // room instead (every captured roll had at least one unvisited option).
+                var expected = pure;
+                if (pure.All(id => before.visitedRoomIds.Contains(id)))
+                {
+                    var freshNearest = dist
+                        .Where(kv => kv.Key != origin.id && byId[kv.Key].section == targetSection)
+                        .Where(kv => !before.visitedRoomIds.Contains(kv.Key))
+                        .ToList();
+                    if (freshNearest.Count > 0)
+                    {
+                        var nearest = freshNearest.Min(kv => kv.Value);
+                        expected = freshNearest
+                            .Where(kv => kv.Value == nearest)
+                            .Select(kv => kv.Key)
+                            .OrderBy(id => id)
+                            .ToList();
+                    }
+                }
+
+                Assert.True(expected.SequenceEqual(rolled.reachableRoomIds),
+                    $"roll from room {origin.id} ({origin.type}, section {origin.section}) "
+                    + $"value {rolled.value}: expected [{string.Join(", ", expected)}], "
+                    + $"got [{string.Join(", ", rolled.reachableRoomIds)}]");
+                if (origin.type == LimtoRoomType.SectionBoss) bossRolls++;
+                else roomRolls++;
+            }
+        }
+
+        Assert.True(roomRolls >= 20, $"only {roomRolls} plain room rolls were checked");
+        Assert.True(bossRolls > 0, "no roll from a section boss was checked");
+    }
+
+    [SkippableFact]
+    public async Task MovingBackIntoAVisitedRoomIsJustACorridor()
+    {
+        // 453/453 captured moves onto an already-visited room answer status 1 EXPLORE — no
+        // battle, no reward — whatever the room type was the first time.
+        var state = await StartRunAsync();
+
+        for (var step = 0; step < 400; step++)
         {
             if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
                 or LimtoRunStatus.EndFail) break;
 
-            var before = state;
-            var reply = await AdvanceAsync(state);
-            state = NextState(reply)!;
-            if (before.status != LimtoRunStatus.Explore) continue;
-
-            var rolled = state.lastRoll!;
-            Assert.NotEmpty(rolled.reachableRoomIds);
-            foreach (var id in rolled.reachableRoomIds)
+            if (state.status == LimtoRunStatus.MoveSelect)
             {
-                var room = sections!.rooms.First(r => r.id == id);
-                Assert.Equal(before.section, room.section);
+                var back = state.lastRoll!.reachableRoomIds
+                    .FirstOrDefault(id => id != state.currentRoomId
+                                          && state.visitedRoomIds.Contains(id));
+                if (back != 0)
+                {
+                    var moved = NextState(await _engine.MoveAsync(new ReqMove
+                    {
+                        runningId = 1, seq = state.seq, roomId = back,
+                    }));
+                    Assert.Equal(LimtoRunStatus.Explore, moved.status);
+                    Assert.Null(moved.currentBattle);
+                    Assert.Null(moved.pending);
+                    Assert.Null(moved.temptation);
+                    return;
+                }
+            }
+
+            state = NextState(await AdvanceAsync(state));
+        }
+
+        Assert.Fail("no roll ever offered a room that had already been visited");
+    }
+
+    [SkippableFact]
+    public async Task ALostBattleSurvivesTwoRetriesAndTheThirdOneEndsTheRun()
+    {
+        // Captured losses: retryCount 0 and 1 keep the run IN_BATTLE with `currentBattle`
+        // still open (retryCount bumped), retryCount 2 answers END_FAIL (286 / 83 / 30 samples).
+        var state = await StartRunAsync();
+
+        for (var step = 0; step < 400 && state.status != LimtoRunStatus.InBattle; step++)
+        {
+            if (state.status is LimtoRunStatus.EndClear or LimtoRunStatus.EndGiveUp
+                or LimtoRunStatus.EndFail) break;
+            state = NextState(await AdvanceAsync(state));
+        }
+        Assert.Equal(LimtoRunStatus.InBattle, state.status);
+
+        for (var retry = 0; retry <= 2; retry++)
+        {
+            state = NextState(await _engine.EndBattleAsync(new ReqEndBattle
+            {
+                runningId = 1,
+                seq = state.seq,
+                isWin = false,
+                retryCount = retry,
+                mpList = new List<ReqMpReport>(),
+                damageList = new List<ReqDamageReport>(),
+                formationOrder = new List<ReqFormationOrder>(),
+            }));
+
+            if (retry < 2)
+            {
+                Assert.Equal(LimtoRunStatus.InBattle, state.status);
+                Assert.NotNull(state.currentBattle);
+                Assert.Equal(retry + 1, state.currentBattle!.retryCount);
+            }
+            else
+            {
+                Assert.Equal(LimtoRunStatus.EndFail, state.status);
+                Assert.Null(state.currentBattle);
             }
         }
     }
@@ -643,8 +775,12 @@ public class MechanicsTests : IDisposable
         // one; try a handful of runs before giving up.
         for (var run = 0; run < 4; run++)
         {
-            if (run > 0) await RetireRunAsync(NextState(
-                await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 }))!);
+            if (run > 0)
+            {
+                var live = As<WireGetInfoResult>(
+                    await _engine.GetInfoAsync(new ReqGetInfo { runningId = 1 })).run?.state;
+                if (live is not null) await RetireRunAsync(live);
+            }
 
             var state = await StartRunAsync();
             var sections = As<WireGetInfoResult>(
@@ -680,6 +816,11 @@ public class MechanicsTests : IDisposable
                 {
                     var reachable = state.lastRoll!.reachableRoomIds;
                     var target = reachable.FirstOrDefault(temptationRooms.Contains);
+                    // No temptation in reach: head for a fresh room (a roll also lists rooms
+                    // already entered, and bouncing between them would burn the section's
+                    // 30-roll budget).
+                    if (target == 0)
+                        target = reachable.FirstOrDefault(id => !state.visitedRoomIds.Contains(id));
                     state = NextState(await _engine.MoveAsync(new ReqMove
                     {
                         runningId = 1, seq = state.seq,
@@ -1001,13 +1142,19 @@ public class MechanicsTests : IDisposable
             case LimtoRunStatus.Explore:
                 return await _engine.RollDiceAsync(new ReqRollDice { runningId = 1, seq = state.seq });
             case LimtoRunStatus.MoveSelect:
+            {
+                // A roll also lists rooms already entered (the real server does), so a probe that
+                // must make progress prefers a fresh room; `shallow` keeps the old dawdle mode.
+                var reachable = state.lastRoll!.reachableRoomIds;
+                var fresh = reachable.Where(id => !state.visitedRoomIds.Contains(id)).ToList();
+                var pick = fresh.Count > 0
+                    ? (shallow ? fresh[0] : fresh[^1])
+                    : (shallow ? reachable[0] : reachable[^1]);
                 return await _engine.MoveAsync(new ReqMove
                 {
-                    runningId = 1, seq = state.seq,
-                    roomId = shallow
-                        ? state.lastRoll!.reachableRoomIds[0]
-                        : state.lastRoll!.reachableRoomIds[^1],
+                    runningId = 1, seq = state.seq, roomId = pick,
                 });
+            }
             case LimtoRunStatus.InBattle:
                 return await _engine.EndBattleAsync(new ReqEndBattle
                 {
@@ -1039,6 +1186,26 @@ public class MechanicsTests : IDisposable
             default:
                 throw new InvalidOperationException($"run ended in status {state.status}");
         }
+    }
+
+    /// <summary>Unweighted BFS over the wire map (mirrors <c>RunMap.Distances</c>).</summary>
+    private static Dictionary<int, int> Distances(WireMap map, int from)
+    {
+        var dist = new Dictionary<int, int> { [from] = 0 };
+        var queue = new Queue<int>();
+        queue.Enqueue(from);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            foreach (var link in map.links)
+            {
+                var next = link.a == cur ? link.b : link.b == cur ? link.a : -1;
+                if (next < 0 || dist.ContainsKey(next)) continue;
+                dist[next] = dist[cur] + 1;
+                queue.Enqueue(next);
+            }
+        }
+        return dist;
     }
 
     private static WireRunStateView NextState(Reply reply)
