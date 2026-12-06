@@ -41,8 +41,22 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 foreach ($file in $required) { Copy-Item (Join-Path $bin $file) $OutDir }
 
+# Release asset: one zip the player can drop into <server home>\plugins\, plus its hash so a
+# download can be checked. The version comes from Directory.Build.props so the tag, the
+# assembly versions and the asset name can never drift apart.
+$props = Get-Content (Join-Path $repo "Directory.Build.props") -Raw
+$version = if ($props -match '<Version>([^<]+)</Version>') { $Matches[1] } else { "0.0.0" }
+$asset = Join-Path $repo ("artifacts\limto-schemacraft-{0}.zip" -f $version)
+if (Test-Path $asset) { Remove-Item $asset -Force }
+Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $asset
+$hash = (Get-FileHash $asset -Algorithm SHA256).Hash
+Set-Content -Path ($asset + ".sha256") -Value ("{0}  {1}" -f $hash.ToLowerInvariant(),
+    (Split-Path -Leaf $asset)) -Encoding ascii
+
 Write-Host ""
 Write-Host "packed: $OutDir"
 Get-ChildItem $OutDir | ForEach-Object { "  {0,-34} {1,8:N0} B" -f $_.Name, $_.Length }
+Write-Host ("release asset: {0} ({1:N0} B)" -f (Split-Path -Leaf $asset), (Get-Item $asset).Length)
+Write-Host ("sha256:        {0}" -f $hash.ToLowerInvariant())
 Write-Host ""
 Write-Host "deploy with:  powershell -File tools\install.ps1 -ServerHome 'path\to\OpenLethe\content\root'"
