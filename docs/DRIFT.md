@@ -310,3 +310,95 @@ HTTP 冒烟）当时都跑在仓库自带的那份静态数据上，所以一直
 `ServerUpdateMode = on`，服务端包升级到新版本目录后插件不会自动跟过去 —— 每次服务端版本
 变更都要重新把三个文件拷进 `plugins\`。宿主按**目录名**命名插件日志，本机安装里那个目录
 叫 `plugin`，所以日志是 `logs\plugins\plugin.log`（不是文档里的 `limto-schemacraft.log`）。
+
+---
+
+## D-22 · 随机编队超过开销预算，客户端不给选
+
+玩家的报告是"随机编队的第一个编队无法选择，疑似编队开销"。抓包坐实：
+
+- `GetLimtoChessInfo.startPersonalitySelect` 下发 `autoMaxCount 4`、`autoBudget 10`，
+  客户端用它们校验自动编队。
+- 语料里 **1758/1758** 个 `RollLimtoChessAutoSelect` 编队 `sum(cost)` **恰好 10**、4 张、
+  4 个不同 sinner。
+- 我们原来只是"抽 4 个 cost ≤ 4 的人"，总和 1~16：**45.5% 的编队超预算**（只有 15.8% 恰好 10）。
+
+修法：先按 `autoBudget` 枚举开销组合，再按组合逐格从对应 cost 的池里抽不同 sinner 的人。
+
+注意 `startPersonalitySelect` 的这些数**不在 `schema-craft.json` 里**（表里只有
+`autoSelectChanceId: 10023`），它们是线上常量：10/4 与手选用的 6/4/6/1。
+
+## D-23 · 开局编队不带初始 EGO
+
+上一版把 `egos` 当成"没有就不发"，实际语料 6108/6108 个 Start 的 sinner 对象**都带** `egos`：
+
+- 已填槽位：恰好 1 个 base EGO，`egoId = 20000 + sinnerId*100 + 1`，`level 3`
+  （91.2%；余下 8.8% 是 `level 4`，属账号进度，我们不建模）
+- 空槽位：`egos: []`（键在、数组空，100%）
+
+现在开局每个已填槽位补 base EGO，空槽发空数组。换人时也复用同一个 `BaseEgoOf`。
+
+## D-24 · 治疗节点必须紧邻 Boss（我们原来是 0% 命中）
+
+抓包 1515 个区段**全部**满足：
+
+| 事实 | 语料 | 我们（修复前） |
+|---|---|---|
+| `distance(REST, BOSS)` | 恒为 1（1515/1515） | 2~7（均值 3.5） |
+| Boss 度数 | {1: 303, 2: 1212}（末段 1，段内 2 = REST + 下一段入口） | 出现度数 3 |
+| REST 度数 | {2: 954, 3: 542, 4: 19}（从不 1） | 出现度数 1 |
+
+根因：旧代码"Boss = 最深房间，REST = 中位深度房间"，两者毫无关系。现在 **Boss = 深度最大
+且 BFS 父节点在段内的房间，REST = 它的父节点**，并把 Boss 的其它段内连边剪掉（保留 REST
+与跨段连边）—— 于是 REST 必然紧邻 Boss、Boss 度数恰好 2（末段 1）、REST 度数至少 2。
+`IsValid` 把它当成硬不变量逐图校验，不满足就重新生成。
+
+## D-25 · 死胡同是"残枝"，不是被剪断的弦
+
+语料的死胡同（度 1）占比 16.2%，而且**按 concept 分布**：
+
+| concept | LOOP | CHAIN | SNAKE | BRANCH | MAZE | 无 | TREE | STUBS |
+|---|---|---|---|---|---|---|---|---|
+| 度 1 占比 | 4.5% | 4.8% | 5.5% | 16.9% | 18.0% | 16.0% | 27.5% | 31.6% |
+| 度 3 占比 | 23.9% | 35.0% | 0% | 11.9% | 12.8% | 17.9% | 22.9% | 26.0% |
+
+也就是说 TREE/STUBS 的死胡同来自**残枝**（一根枝 = 一个叶子 + 锚点度数 2→3），
+而 LOOP/CHAIN 的度数 3 来自**回路/捷径**、几乎没有叶子。
+
+我们先是"汉密尔顿路径 + 加弦 + 绝不碰叶子"（度 1 只有 7%），后来改成"剪断弦制造叶子"
+（每片叶子要付 2 个度 3 房间，度 3 冲到 24.7%）。现在改成**真正的残枝**：段的房间总数
+不变，其中 `StubTarget(concept)` 个格子作为残枝挂到主干上（TREE/STUBS 2~3，BRANCH/MAZE
+1~2，LOOP/CHAIN/SNAKE 0），主干长度 = 总数 − 残枝数，所以房间数分布不受影响。
+弦（`ExtraEdges`）只剩 LOOP 1、CHAIN 1。
+
+真实安装上实测（8 张图 / 40 个区段，样本小）：度 1 18.7% vs 16.2%，STUBS 30.8% vs 32.1%，
+TREE 29.2% vs 27.7%，MAZE 17.1% vs 17.7%；BRANCH 偏高（25.0% vs 16.6%），LOOP/CHAIN 略高
+（8.2/11.8 vs 4.4/3.8）—— 这三项是已知残差，见 D-28。
+
+## D-26 · 可达集合永远不出当前段
+
+语料 ~4400 条 `lastRoll.reachableRoomIds` **没有一条**跨出当前 section（连站在已清 Boss
+房、下一步就是下一段入口时也没有）。我们修过"未清 Boss 当屏障"，但仍会跨段；现在直接按
+`room.section == run.section` 过滤。
+
+## D-27 · 诱惑槽是两张卡；房间卡包的标签池有权重
+
+- 诱惑：语料 804/804 个槽位**每槽 2 张卡**（`{cardType, id, sinnerId, sync}`），
+  `rollCost` 2/1/0 分别对应 EMPTY_SINNER / JOINED_SINNER / ANY_SINNER。我们原来每槽 1 张、
+  且写死 `pack 101`。现在按槽位语义（空位 = 尚无人格的 sinner、已入队 = 队内 sinner）抽 2 张。
+- 卡包标签：语料 `roomPacks` 里 KEYWORD 71.6%、ASSOCIATION 22.3%、SINNER 6.0%，
+  正好是 dial 的 `AffiliationPackChance 0.2` / `SinnerPackChance 0.05`。我们原来从"所有具备
+  该等级的包"里**均匀**抽，KEYWORD 只占 16%。现在先抽标签类型再抽包。
+
+## D-28 · 还没对齐的（按对玩家的可见度排序）
+
+1. **BRANCH/LOOP/CHAIN 的死胡同比例偏高**（25.0/8.2/11.8 vs 16.6/4.4/3.8）。残枝预算对了，
+   但 `AdjustDeadEnds` 的"叶子过多就接一条边"有时找不到合法邻居，留下多余叶子；
+   `ReduceDegrees` 削度数时也可能把房间削成叶子。需要按 concept 调整锚点选择。
+2. **`isOwned`**：语料里 2036 个起始人格有 282 个 `isOwned: false`（账号未持有）。我们没有
+   账号维度的持有信息，恒发 `true`；只影响显示。
+3. **每日骰数**取 dial 的 3，没有读 `chance` 表 10023 的 `max`（语料里两者一致）。
+4. **`passExp`** 重试战斗的 ±1~3 残差、`completionSingleKeyword` 报表列、`PACK_COST_WEIGHTED`
+   的开销权重、官方 eventPick 候选过滤 —— 见 D-5、D-9、D-17，仍未做。
+5. **地图几何联合分布**（concept 与房间摆放的相关性）只做到边际一致。
+6. **手动编队**现在会按 6/4/6/1 校验并拒绝；客户端本来也会拦，所以只是兜底。

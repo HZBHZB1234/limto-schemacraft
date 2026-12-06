@@ -168,6 +168,57 @@ public class CalibrationGateTests
     }
 
     [SkippableFact]
+    public void DeadEndsPerConceptMatchTheCorpus()
+    {
+        var maps = Generate(Samples);
+        var rooms = new Dictionary<string, int>();
+        var leaves = new Dictionary<string, int>();
+        var total = 0;
+        var totalLeaves = 0;
+
+        foreach (var map in maps)
+        {
+            var boss = map.sectionBossRoomIds.ToHashSet();
+            var areas = map.sectionAreas
+                .Select((a, i) => (Section: i + 1, a.concept))
+                .ToDictionary(p => p.Section, p => p.concept);
+            foreach (var room in map.rooms)
+            {
+                var concept = areas.GetValueOrDefault(room.section) ?? "None";
+                var degree = map.Neighbours(room.id).Count();
+                rooms[concept] = rooms.GetValueOrDefault(concept) + 1;
+                total++;
+                if (degree == 1 && !boss.Contains(room.id))
+                {
+                    leaves[concept] = leaves.GetValueOrDefault(concept) + 1;
+                    totalLeaves++;
+                }
+            }
+        }
+
+        // Measured per concept, boss excluded: STUBS 29.1%, TREE 25.1%, MAZE 15.8%,
+        // BRANCH 14.7%, no concept 13.5%, CHAIN 2.1%, LOOP 1.9%, SNAKE 0.9%.
+        var expected = new Dictionary<string, double>
+        {
+            ["STUBS"] = 29.1, ["TREE"] = 25.1, ["MAZE"] = 15.8, ["BRANCH"] = 14.7,
+            ["None"] = 13.5, ["CHAIN"] = 2.1, ["LOOP"] = 1.9, ["SNAKE"] = 0.9,
+        };
+
+        var failures = new List<string>();
+        foreach (var (concept, share) in expected)
+        {
+            if (!rooms.TryGetValue(concept, out var seen) || seen < 200) continue;
+            var got = Pct(leaves.GetValueOrDefault(concept), seen);
+            if (Math.Abs(got - share) > 8.0)
+                failures.Add($"{concept}: corpus {share:F1}% vs generated {got:F1}%");
+        }
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+
+        var overall = Pct(totalLeaves, total);
+        Assert.InRange(overall, 12.0, 21.0);
+    }
+
+    [SkippableFact]
     public void DiceDistributionMatchesTheCorpus()
     {
         var bundle = TestData.RequireBundle();
