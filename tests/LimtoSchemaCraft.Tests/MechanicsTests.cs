@@ -606,6 +606,94 @@ public class MechanicsTests : IDisposable
         Assert.True(checkedPacks > 0, "no pack with its own pool was opened");
     }
 
+    // ── deck cost, starting EGOs, manual validation ───────────────────────────
+
+    [SkippableFact]
+    public async Task EveryAutomaticDeckCostsExactlyTheAutoBudget()
+    {
+        var cost = TestData.RequireBundle().Catalog!.personalityList
+            .ToDictionary(p => p.personalityId, p => p.cost);
+
+        // The client greys out a deck whose total cost is not `autoBudget`; all 1 758 captured
+        // decks cost exactly 10 with 4 cards. Three rolls is the daily pool, and every one of
+        // them must be legal.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var rolled = As<WireRollAutoSelectResult>(
+                await _engine.RollAutoSelectAsync(new ReqRollAutoSelect { runningId = 1 }));
+            var ids = rolled.autoSelectPreview.personalityIds;
+            Assert.Equal(4, ids.Count);
+            Assert.Equal(4, ids.Distinct().Count());
+            Assert.All(ids, id => Assert.Contains(id, cost.Keys));
+            Assert.Equal(10, ids.Sum(id => cost[id]));
+            Assert.All(ids, id => Assert.NotEqual(0, LimtoEngine.SinnerOf(id)));
+        }
+    }
+
+    [SkippableFact]
+    public async Task TheStartingRosterCarriesTheBaseEgoOnEveryFilledSlot()
+    {
+        var started = As<WireStartResult>(await _engine.StartAsync(new ReqStart
+        {
+            runningId = 1, isAutoSelect = true, startPersonalityIds = new List<int>(),
+        }));
+        var sinners = started.run!.state!.sinners;
+        Assert.Equal(12, sinners.Count);
+
+        foreach (var sinner in sinners)
+        {
+            Assert.NotNull(sinner.egos);
+            if (sinner.personalityId == 0)
+            {
+                Assert.Empty(sinner.egos!);
+                continue;
+            }
+            Assert.Single(sinner.egos!);
+            Assert.Equal(20000 + sinner.sinnerId * 100 + 1, sinner.egos![0].egoId);
+            Assert.Equal(3, sinner.egos![0].level);
+        }
+
+        var filled = sinners.Count(s => s.personalityId != 0);
+        Assert.Equal(4, filled);
+    }
+
+    [SkippableFact]
+    public async Task AManualFormationIsValidatedAgainstTheWireBudget()
+    {
+        var bundle = TestData.RequireBundle();
+        var catalog = bundle.Catalog!.personalityList;
+
+        async Task<Reply> Start(IEnumerable<int> ids) => await _engine.StartAsync(new ReqStart
+        {
+            runningId = 1, isAutoSelect = false, startPersonalityIds = ids.ToList(),
+        });
+
+        // Too many cards: manualMaxCount is 4.
+        var tooMany = catalog.Where(p => p.cost == 0).Take(5).Select(p => p.personalityId);
+        var r1 = await Start(tooMany);
+        Assert.False(r1.Ok);
+        Assert.Equal(LimtoError.InvalidState, r1.ErrorCode);
+
+        // Over budget: manualBudget is 6.
+        var expensive = catalog.Where(p => p.cost <= 3).OrderByDescending(p => p.cost)
+            .Take(4).Select(p => p.personalityId).ToList();
+        Assert.True(expensive.Select(id => catalog.First(p => p.personalityId == id).cost)
+            .Sum() > 6, "the test fixture is not over budget");
+        var r2 = await Start(expensive);
+        Assert.False(r2.Ok);
+        Assert.Equal(LimtoError.InvalidState, r2.ErrorCode);
+
+        // A legal formation of 3 cheap cards starts a run.
+        var legal = catalog.OrderBy(p => p.cost).Take(3).Select(p => p.personalityId).ToList();
+        var r3 = await Start(legal);
+        Assert.True(r3.Ok, $"legal formation refused: {r3.ErrorCode} {r3.ErrorMessage}");
+        var started = As<WireStartResult>(r3);
+        var roster = started.run!.state!.sinners.Where(s => s.personalityId != 0).ToList();
+        Assert.Equal(legal.Count, roster.Count);
+        Assert.All(roster, s => Assert.Contains(s.personalityId, legal));
+        await RetireRunAsync(started.run.state!);
+    }
+
     // ── automatic starter deck: daily rolls + bonus rolls ─────────────────────
 
     [SkippableFact]

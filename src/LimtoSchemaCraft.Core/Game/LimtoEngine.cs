@@ -148,6 +148,32 @@ public sealed class LimtoEngine
         var picked = req.isAutoSelect
             ? PickFromDecks(snap.record, req.deckId)
             : (req.startPersonalityIds ?? new List<int>());
+
+        if (!req.isAutoSelect && picked.Count > 0)
+        {
+            // The client enforces `manualMaxCount` / `manualBudget` / `manualTopCost*
+            // before it sends; validating here keeps a hand-crafted request from starting a
+            // formation the UI considers illegal.
+            if (req.startPersonalityIds!.Count > ManualMaxCount)
+                return Reply.Fail(LimtoError.InvalidState,
+                    $"manual formation has {req.startPersonalityIds.Count} personalities, "
+                    + $"max {ManualMaxCount}");
+
+            var rows = picked.Select(p => _tables.Personality(p)).ToList();
+            if (rows.Any(r => r is null))
+                return Reply.Fail(LimtoError.InvalidState, "manual formation names an unknown personality");
+
+            var total = rows.Sum(r => r!.cost);
+            if (total > ManualBudget)
+                return Reply.Fail(LimtoError.InvalidState,
+                    $"manual formation costs {total}, budget {ManualBudget}");
+
+            if (rows.Count(r => r!.cost >= ManualTopCost) > ManualTopCostMaxCount)
+                return Reply.Fail(LimtoError.InvalidState,
+                    $"manual formation has more than {ManualTopCostMaxCount} personality "
+                    + $"at cost {ManualTopCost}+");
+        }
+
         if (picked.Count == 0) picked = PickStarterPersonalities(new Rng(_clock().ToUnixTimeMilliseconds()), 4);
         if (picked.Count == 0) return Reply.Fail(LimtoError.ConfigError, "no starter personalities");
 
@@ -866,24 +892,106 @@ public sealed class LimtoEngine
     /// captured roster (10310→3, 10402→4, 11210→12, 20301→3).</summary>
     public static int SinnerOf(int id) => id / 100 % 100;
 
+    /// <summary>
+    /// The automatic starter deck. The client validates it against `startPersonalitySelect`
+    /// (`autoMaxCount` 4 cards, total cost == `autoBudget` 10) and greys the deck out when the
+    /// budget is broken, so a random draw is not good enough: all 1 758 captured decks cost
+    /// exactly 10. We therefore draw a *cost composition* first and then one personality per
+    /// composition slot, from distinct sinners.
+    /// </summary>
     private List<int> PickStarterPersonalities(Rng rng, int count)
     {
         var catalog = _tables.Catalog;
         if (catalog is null) return new List<int>();
-        var pool = catalog.personalityList.Where(p => p.cost <= 4).ToList();
-        if (pool.Count == 0) pool = catalog.personalityList.ToList();
+        count = Math.Max(1, Math.Min(count, Math.Max(1, AutoMaxCount)));
 
-        var used = new HashSet<int>();
-        var picked = new List<int>();
-        for (var guard = 0; guard < 400 && picked.Count < count; guard++)
+        var byCost = new Dictionary<int, List<PersonalityRow>>();
+        foreach (var row in catalog.personalityList)
         {
-            var row = rng.Pick(pool);
-            var sinner = SinnerOf(row.personalityId);
-            if (!used.Add(sinner)) continue;
-            picked.Add(row.personalityId);
+            if (!byCost.TryGetValue(row.cost, out var list))
+                byCost[row.cost] = list = new List<PersonalityRow>();
+            list.Add(row);
         }
-        return picked;
+
+        // Every composition of `count` costs that sums to the budget and is reachable from the
+        // catalog's own cost buckets.
+        var compositions = new List<List<int>>();
+        void Walk(List<int> acc, int left, int budget)
+        {
+            if (left == 0)
+            {
+                if (budget == 0) compositions.Add(new List<int>(acc));
+                return;
+            }
+            foreach (var cost in byCost.Keys.OrderBy(c => c))
+            {
+                if (cost > budget) break;
+                acc.Add(cost);
+                Walk(acc, left - 1, budget - cost);
+                acc.RemoveAt(acc.Count - 1);
+            }
+        }
+        Walk(new List<int>(), count, AutoBudget);
+
+        var pool = compositions.Count > 0
+            ? compositions
+            : new List<List<int>> { Enumerable.Repeat(0, count).ToList() };
+
+        var usedSinners = new HashSet<int>();
+        var picked = new List<int>();
+        for (var attempt = 0; attempt < 60 && picked.Count == 0; attempt++)
+        {
+            var composition = rng.Pick(pool);
+            var pickedHere = new List<int>();
+            var sinners = new HashSet<int>();
+            var ok = true;
+            foreach (var cost in composition)
+            {
+                if (!byCost.TryGetValue(cost, out var candidates) || candidates.Count == 0)
+                {
+                    ok = false;
+                    break;
+                }
+                PersonalityRow? choice = null;
+                for (var guard = 0; guard < 40; guard++)
+                {
+                    var candidate = rng.Pick(candidates);
+                    if (!sinners.Add(SinnerOf(candidate.personalityId))) continue;
+                    choice = candidate;
+                    break;
+                }
+                if (choice is null)
+                {
+                    ok = false;
+                    break;
+                }
+                pickedHere.Add(choice.personalityId);
+            }
+            if (!ok || pickedHere.Count != count) continue;
+            picked = pickedHere;
+        }
+
+        if (picked.Count > 0) return picked;
+
+        // Last resort: the closest the catalog can get to the budget.
+        var fallback = catalog.personalityList
+            .OrderBy(p => p.cost)
+            .Where(p => usedSinners.Add(SinnerOf(p.personalityId)))
+            .Take(count)
+            .Select(p => p.personalityId)
+            .ToList();
+        return fallback;
     }
+
+    // The `startPersonalitySelect` budget numbers are NOT in `schema-craft.json` (the table only
+    // carries `autoSelectChanceId: 10023`); they are wire constants, identical in every captured
+    // GetLimtoChessInfo, and they are what the client validates a formation against.
+    private const int AutoBudget = 10;          // autoBudget
+    private const int AutoMaxCount = 4;         // autoMaxCount
+    private const int ManualBudget = 6;         // manualBudget
+    private const int ManualMaxCount = 4;       // manualMaxCount
+    private const int ManualTopCost = 6;        // manualTopCost
+    private const int ManualTopCostMaxCount = 1; // manualTopCostMaxCount
 
     private static List<int> PickFromDecks(RunRecord record, int deckId)
     {
@@ -914,15 +1022,20 @@ public sealed class LimtoEngine
         var order = 1;
         foreach (var sinnerId in sinnerIds)
         {
-            // No `egos` at start: the official wire sends no egos key for a sinner who owns
-            // none, and a run begins with none equipped.
+            var filled = bySinner.TryGetValue(sinnerId, out var pid);
+            // Every captured Start object carries `egos`: exactly one base EGO (20000 + sinner*100
+            // + 1) at level 3 for a filled slot (the corpus also shows level 4 for ~9% of them,
+            // which is account progression we do not model), and an empty array otherwise.
             sinners.Add(new WireSinnerSlot
             {
                 sinnerId = sinnerId,
-                personalityId = bySinner.TryGetValue(sinnerId, out var pid) ? pid : 0,
-                sync = bySinner.ContainsKey(sinnerId) ? sync : 0,
+                personalityId = filled ? pid : 0,
+                sync = filled ? sync : 0,
                 mp = 0,
-                order = bySinner.ContainsKey(sinnerId) ? order++ : 0,
+                order = filled ? order++ : 0,
+                egos = filled
+                    ? new List<WireEgoSlot> { new() { egoId = BaseEgoOf(sinnerId), level = 3 } }
+                    : new List<WireEgoSlot>(),
             });
         }
         return sinners;
@@ -1427,7 +1540,7 @@ public sealed class LimtoEngine
         slot.personalityId = card.id;
         slot.sync = Math.Clamp(card.sync ?? 1, 1, MaxSync);
         if (slot.egos is not { Count: > 0 })
-            slot.egos = new List<WireEgoSlot> { new() { egoId = 20000 + slot.sinnerId * 100 + 1, level = 3 } };
+            slot.egos = new List<WireEgoSlot> { new() { egoId = BaseEgoOf(slot.sinnerId), level = 3 } };
         if (slot.order == 0)
             slot.order = run.sinners.Count(s => s.order > 0) + 1;
     }
@@ -1455,6 +1568,9 @@ public sealed class LimtoEngine
         if (slot.egos is { } owned && owned.Any(e => e.egoId == card.id)) return;
         (slot.egos ??= new List<WireEgoSlot>()).Add(new WireEgoSlot { egoId = card.id, level = _unownedLevel });
     }
+
+    /// <summary>The base EGO id for a sinner: 20N01 (20201 for sinner 2, 21201 for 12).</summary>
+    private static int BaseEgoOf(int sinnerId) => 20000 + sinnerId * 100 + 1;
 
     private static int _unownedLevel = 1;
     private const int MaxSync = 4;

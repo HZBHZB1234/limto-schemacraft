@@ -32,13 +32,29 @@ public class EngineFlowTests : IDisposable
         return Assert.IsType<T>(reply.Result);
     }
 
+    /// <summary>A manual formation the client itself would allow: 4 distinct sinners whose
+    /// costs fit `manualBudget` (6) and the `manualTopCostMaxCount` rule. The old hard-coded
+    /// fixture cost 10, which the wire's own budget rejects.</summary>
+    private static List<int> LegalManualFormation()
+    {
+        var catalog = TestData.RequireBundle().Catalog!.personalityList;
+        return catalog
+            .GroupBy(p => LimtoSchemaCraft.Game.LimtoEngine.SinnerOf(p.personalityId))
+            .Select(g => g.OrderBy(p => p.cost).ThenBy(p => p.personalityId).First())
+            .OrderBy(p => p.cost)
+            .ThenBy(p => p.personalityId)
+            .Take(4)
+            .Select(p => p.personalityId)
+            .ToList();
+    }
+
     private async Task<int> StartRunAsync(bool autoSelect = false)
     {
         var start = As<WireStartResult>(await _engine.StartAsync(new ReqStart
         {
             runningId = 1,
             isAutoSelect = autoSelect,
-            startPersonalityIds = autoSelect ? null : new List<int> { 10310, 10402, 10702, 11210 },
+            startPersonalityIds = autoSelect ? null : LegalManualFormation(),
         }));
         Assert.NotNull(start.run);
         Assert.Equal(5, start.run!.map!.sectionAreas!.Count);
