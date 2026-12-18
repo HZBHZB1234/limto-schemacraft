@@ -8,7 +8,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using OpenLethe.Plugins;
+using OpenLethe.Server;
 
 namespace LimtoSchemaCraft.Plugin;
 
@@ -38,10 +40,83 @@ public sealed class LimtoSchemaCraftPlugin : IPlugin
         services.AddSingleton(tables);
         services.AddSingleton(new RunStore(dataDir));
         services.AddSingleton<IRewardSink, AccountRewardSink>();
+
+        // Modded identities (Lethe `custom_limbus_data/personality`). The client shows them
+        // in its SchemaCraft start screen because its catalogue is built from the LIVE static
+        // tables; the server's static data only has official rows, so resolve them from the
+        // same mods tree on this machine. Loaded once per server process.
+        services.AddSingleton(sp =>
+        {
+            var paths = sp.GetService<LocalPaths>();
+            var root = ResolveModsRoot(cfg, paths, contentRoot);
+            var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("limto-schemacraft");
+            Action<string> warn = msg =>
+            {
+                if (logger is not null) logger.LogInformation("{Message}", msg);
+                else Console.WriteLine("[limto-schemacraft] " + msg);
+            };
+            var officialIds = (tables.Catalog?.personalityList ?? new List<PersonalityRow>())
+                .Select(p => p.personalityId).ToHashSet();
+            if (root is null)
+            {
+                warn("custom personalities: no Lethe mods tree found (official personalities only); "
+                     + "set LIMTO_MODS_DIR or LimtoModsDir if the mods live elsewhere");
+                return CustomPersonalityIndex.Empty;
+            }
+            return CustomPersonalityIndex.Load(root, tables.CostDials, officialIds, warn);
+        });
+
         services.AddSingleton(sp => new LimtoEngine(
             sp.GetRequiredService<StaticBundle>(),
             sp.GetRequiredService<RunStore>(),
-            sp.GetRequiredService<IRewardSink>()));
+            sp.GetRequiredService<IRewardSink>(),
+            custom: sp.GetRequiredService<CustomPersonalityIndex>()));
+    }
+
+    /// <summary>
+    /// The Lethe mods root (`.../Lethe/mods`). In a real PortableLethe install the framework
+    /// exports MOD_FILES_DIR = the game's BepInEx/plugins (ServerRunner), so the first two
+    /// candidates find it. LIMTO_MODS_DIR / LimtoModsDir is an explicit override for other
+    /// layouts (community server, tests); the content-root guess is the last resort.
+    /// </summary>
+    private static string? ResolveModsRoot(IConfiguration cfg, LocalPaths? paths, string contentRoot)
+    {
+        var candidates = new List<string?>();
+        var configured = Environment.GetEnvironmentVariable("LIMTO_MODS_DIR");
+        if (string.IsNullOrWhiteSpace(configured)) configured = cfg["LimtoModsDir"];
+        if (!string.IsNullOrWhiteSpace(configured)) candidates.Add(configured);
+
+        if (paths is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(paths.ModFilesDir))
+                candidates.Add(Path.Combine(paths.ModFilesDir, "Lethe", "mods"));
+            if (!string.IsNullOrWhiteSpace(paths.GameDir))
+                candidates.Add(Path.Combine(paths.GameDir, "BepInEx", "plugins", "Lethe", "mods"));
+        }
+
+        try
+        {
+            candidates.Add(Path.GetFullPath(Path.Combine(contentRoot, "..", "..", "BepInEx", "plugins", "Lethe", "mods")));
+        }
+        catch (Exception)
+        {
+            // contentRoot may be a virtual/relative path in a test host; no fallback then.
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            try
+            {
+                var full = Path.GetFullPath(candidate);
+                if (Directory.Exists(full)) return full;
+            }
+            catch (Exception)
+            {
+                // An invalid candidate is skipped; a later one can still win.
+            }
+        }
+        return null;
     }
 
     /// <summary>First candidate that exists, else the first non-empty one, else a non-null

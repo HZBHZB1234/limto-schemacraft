@@ -71,7 +71,8 @@ def state_of(result: dict) -> dict:
     raise SystemExit("response carried no state: " + json.dumps(result)[:300])
 
 
-def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
+def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False,
+         start_ids: list[int] | None = None) -> int:
     client = Client(base, verbose=verbose)
 
     info = client.call("GetLimtoChessInfo", {"runningId": 1})
@@ -89,23 +90,32 @@ def play(base: str, verbose: bool, max_steps: int, dawdle: bool = False) -> int:
 
     # The automatic starter deck is optional: with both pools empty (3 daily + granted bonus)
     # the roll is legitimately refused, and the client then just starts without a reroll.
-    try:
-        auto = client.call("RollLimtoChessAutoSelect", {"runningId": 1})
-        print(f"  autoselect: chanceLeft={auto['autoSelectChanceLeft']} "
-              f"bonus={auto['autoSelectBonusCount']} "
-              f"personalities={len(auto['autoSelectPreview'].get('personalityIds') or [])}")
-    except SystemExit:
-        client.calls.pop()
-        print("  autoselect: refused (no rolls left) — starting without a reroll")
+    if start_ids:
+        # Manual formation smoke: the ids are sent exactly as the client's start screen sends
+        # them. Use this with a Lethe custom-identity id to prove the server resolves it.
+        started = client.call("StartLimtoChess", {
+            "runningId": 1, "startPersonalityIds": start_ids, "isAutoSelect": False, "deckId": 0,
+        })
+    else:
+        try:
+            auto = client.call("RollLimtoChessAutoSelect", {"runningId": 1})
+            print(f"  autoselect: chanceLeft={auto['autoSelectChanceLeft']} "
+                  f"bonus={auto['autoSelectBonusCount']} "
+                  f"personalities={len(auto['autoSelectPreview'].get('personalityIds') or [])}")
+        except SystemExit:
+            client.calls.pop()
+            print("  autoselect: refused (no rolls left) — starting without a reroll")
 
-    started = client.call("StartLimtoChess", {
-        "runningId": 1, "startPersonalityIds": [], "isAutoSelect": True, "deckId": 1,
-    })
+        started = client.call("StartLimtoChess", {
+            "runningId": 1, "startPersonalityIds": [], "isAutoSelect": True, "deckId": 1,
+        })
     state = state_of(started)
     room_types = {r["id"]: r["type"] for r in started["run"]["map"]["rooms"]}
     rooms = len(room_types)
+    roster_ids = [s["personalityId"] for s in state["sinners"] if s.get("personalityId")]
     print(f"  start     : {rooms} rooms, seq={state['seq']}, "
-          f"{len(state['sinners'])} sinner slots")
+          f"{len(state['sinners'])} sinner slots, personalities={roster_ids}"
+          + (" (manual)" if start_ids else ""))
 
     blocked: dict[str, int] = {}
     pick_kinds: dict[str, int] = {}
@@ -250,10 +260,20 @@ def main() -> int:
     ap.add_argument("--max-steps", type=int, default=4000)
     ap.add_argument("--dawdle", action="store_true",
                     help="always take the shallowest room, to exercise the extra-roll penalty")
+    ap.add_argument("--start-ids", default="",
+                    help="comma-separated personality ids for a manual formation start "
+                         "(e.g. 10101,10201,10301,104970 for a custom identity smoke)")
     args = ap.parse_args()
 
+    start_ids: list[int] | None = None
+    if args.start_ids.strip():
+        try:
+            start_ids = [int(part) for part in args.start_ids.split(",") if part.strip()]
+        except ValueError as exc:
+            raise SystemExit(f"--start-ids must be comma-separated integers: {exc}") from exc
+
     started = time.time()
-    code = play(args.base, args.verbose, args.max_steps, args.dawdle)
+    code = play(args.base, args.verbose, args.max_steps, args.dawdle, start_ids)
     print(f"elapsed: {time.time() - started:.1f}s")
     return code
 

@@ -21,6 +21,7 @@ public sealed class DialsBundle
     public MapDials? LimtoMapDials;
     public EventDials? LimtoEventDials;
     public ChoicePenaltyDials? LimtoChoicePenaltyDials;
+    public CatalogDials? LimtoCatalog;
 
     public MapLogicDials Roll => LimtoMapLogic ?? new MapLogicDials();
     public ScenarioDials Scenario => LimtoScenarioDials ?? new ScenarioDials();
@@ -256,6 +257,27 @@ public sealed class EventDials
     public string HardshipModel = "TwoAxis";
     public bool EventRerollExpiresAtSegmentEnd;
     public int RerollToGenericRatio = 2;
+}
+
+/// <summary>
+/// `LimtoCatalog`: the cost dials the client's <c>LimtoCatalog.AssignValueTiers</c> /
+/// <c>TableCost</c> use to price a personality. Official rows carry their cost in
+/// `schema-craft-catalog.json`; modded (custom) personalities are absent from that table,
+/// so the server reproduces the same formula from this group. Defaults are the shipped
+/// values, used when `schema-craft-dials.json` is missing.
+/// </summary>
+public sealed class CatalogDials
+{
+    public List<int> SeasonStartDates = new()
+    {
+        20230227, 20230601, 20231116, 20240328, 20241010, 20250515, 20251231, 20260917,
+    };
+    public List<int> CostBySeasonRank3 = new() { 3, 3, 3, 4, 4, 4, 5, 6 };
+    public List<int> CostDeltaByRank = new() { -2, -1, 0 };
+    public int RegularCostDelta = -1;
+    public int MinCost = 0;
+    public int MaxCost = 6;
+    public int LcbCost = 0;
 }
 
 /// <summary>`LimtoChoicePenaltyDials.PenaltyEnabled = false` in the shipped sheet: choice

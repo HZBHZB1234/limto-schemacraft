@@ -283,6 +283,7 @@ public sealed class StaticBundle
                 bundle.LimtoMapDials = Group<MapDials>(row, "LimtoMapDials", file);
                 bundle.LimtoEventDials = Group<EventDials>(row, "LimtoEventDials", file);
                 bundle.LimtoChoicePenaltyDials = Group<ChoicePenaltyDials>(row, "LimtoChoicePenaltyDials", file);
+                bundle.LimtoCatalog = Group<CatalogDials>(row, "LimtoCatalog", file);
 
                 Dials = bundle;
                 DialsAvailable = bundle.LimtoMapDials is not null || bundle.LimtoScenarioDials is not null;
@@ -388,6 +389,10 @@ public sealed class StaticBundle
 
     public PersonalityRow? Personality(int personalityId) =>
         Catalog?.personalityList.FirstOrDefault(p => p.personalityId == personalityId);
+
+    /// <summary>`LimtoCatalog` dials used to price a custom (modded) personality exactly the way
+    /// the client prices it. Falls back to the shipped defaults when the dials table is absent.</summary>
+    public CatalogDials CostDials => Dials.LimtoCatalog ?? new CatalogDials();
 
     /// <summary>Enemy-set ids for a room type in a section, per `catalog.enemySetList`.
     /// Entries may cover several sections; a section is matched by membership.</summary>

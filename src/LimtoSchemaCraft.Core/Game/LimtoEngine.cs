@@ -66,8 +66,12 @@ public sealed class LimtoEngine
     /// <summary>The printed pack odds (cost lines, E.G.O tiers, label guarantee).</summary>
     private readonly PackOdds _odds;
 
+    /// <summary>Modded identities injected by Lethe (<c>custom_limbus_data/personality</c>).
+    /// Empty when the server cannot see the mods folder; official rows always win.</summary>
+    private readonly CustomPersonalityIndex _custom;
+
     public LimtoEngine(StaticBundle tables, RunStore store, IRewardSink? rewards = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null, CustomPersonalityIndex? custom = null)
     {
         _tables = tables;
         _store = store;
@@ -75,6 +79,7 @@ public sealed class LimtoEngine
         _rewards = rewards ?? new NoopRewardSink();
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _odds = new PackOdds(tables);
+        _custom = custom ?? CustomPersonalityIndex.Empty;
     }
 
     public StaticBundle Tables => _tables;
@@ -160,33 +165,51 @@ public sealed class LimtoEngine
             ? PickFromDecks(snap.record, req.deckId)
             : (req.startPersonalityIds ?? new List<int>());
 
-        if (!req.isAutoSelect && picked.Count > 0)
+        var manualProvided = !req.isAutoSelect && picked.Count > 0;
+
+        if (manualProvided && req.startPersonalityIds!.Count > ManualMaxCount)
         {
             // The client enforces `manualMaxCount` / `manualBudget` / `manualTopCost*
             // before it sends; validating here keeps a hand-crafted request from starting a
             // formation the UI considers illegal.
-            if (req.startPersonalityIds!.Count > ManualMaxCount)
-                return Reply.Fail(LimtoError.InvalidState,
-                    $"manual formation has {req.startPersonalityIds.Count} personalities, "
-                    + $"max {ManualMaxCount}");
-
-            var rows = picked.Select(p => _tables.Personality(p)).ToList();
-            if (rows.Any(r => r is null))
-                return Reply.Fail(LimtoError.InvalidState, "manual formation names an unknown personality");
-
-            var total = rows.Sum(r => r!.cost);
-            if (total > ManualBudget)
-                return Reply.Fail(LimtoError.InvalidState,
-                    $"manual formation costs {total}, budget {ManualBudget}");
-
-            if (rows.Count(r => r!.cost >= ManualTopCost) > ManualTopCostMaxCount)
-                return Reply.Fail(LimtoError.InvalidState,
-                    $"manual formation has more than {ManualTopCostMaxCount} personality "
-                    + $"at cost {ManualTopCost}+");
+            return Reply.Fail(LimtoError.InvalidState,
+                $"manual formation has {req.startPersonalityIds.Count} personalities, "
+                + $"max {ManualMaxCount}");
         }
 
         if (picked.Count == 0) picked = PickStarterPersonalities(new Rng(_clock().ToUnixTimeMilliseconds()), 4);
         if (picked.Count == 0) return Reply.Fail(LimtoError.ConfigError, "no starter personalities");
+
+        // Resolve every id against the official catalogue first, then the modded index.
+        // Custom (Lethe mod) identities are only known through the mod files on this machine;
+        // the client already shows them because its SchemaCraft catalogue is built live.
+        var resolved = new List<ResolvedPersonality>(picked.Count);
+        foreach (var id in picked)
+        {
+            if (!TryResolvePersonality(id, out var info))
+                return Reply.Fail(LimtoError.InvalidState,
+                    req.isAutoSelect
+                        ? "automatic deck names an unknown personality"
+                        : "manual formation names an unknown personality");
+            resolved.Add(info);
+        }
+
+        if (manualProvided)
+        {
+            if (resolved.Select(r => r.SinnerId).Distinct().Count() != resolved.Count)
+                return Reply.Fail(LimtoError.InvalidState,
+                    "manual formation names two personalities for the same sinner");
+
+            var total = resolved.Sum(r => r.Cost);
+            if (total > ManualBudget)
+                return Reply.Fail(LimtoError.InvalidState,
+                    $"manual formation costs {total}, budget {ManualBudget}");
+
+            if (resolved.Count(r => r.Cost >= ManualTopCost) > ManualTopCostMaxCount)
+                return Reply.Fail(LimtoError.InvalidState,
+                    $"manual formation has more than {ManualTopCostMaxCount} personality "
+                    + $"at cost {ManualTopCost}+");
+        }
 
         var seed = Random.Shared.Next(1, int.MaxValue);
         var rng = new Rng(seed);
@@ -224,7 +247,7 @@ public sealed class LimtoEngine
         // No Reveal at start: the real StartLimtoChess response carries `vision: {rooms: []}`
         // (172/172 samples) — the client draws the map from `run.map` and gets the first
         // revealed rooms from the first roll.
-        run.sinners = BuildRoster(rng, picked, _tables.Main?.start.sync ?? 1);
+        run.sinners = BuildRoster(rng, resolved, _tables.Main?.start.sync ?? 1);
         // `finalBossKey` is NOT set at start: the real server only sends it once a boss choice
         // has been made (it is absent from every captured StartLimtoChess state).
         snap.run = run;
@@ -936,9 +959,69 @@ public sealed class LimtoEngine
 
     // ── roster ────────────────────────────────────────────────────────────────
 
-    /// <summary>sinnerId from a personality/EGO id: `id / 100 % 100`. Verified against the
-    /// captured roster (10310→3, 10402→4, 11210→12, 20301→3).</summary>
+    /// <summary>sinnerId from an official personality/EGO id: `id / 100 % 100`. Verified
+    /// against the captured roster (10310→3, 10402→4, 11210→12, 20301→3). Modded identities
+    /// (Lethe <c>custom_limbus_data/personality</c>) do NOT follow this numbering: their
+    /// sinner comes from the mod's <c>characterId</c>, see <see cref="TryResolvePersonality"/>.
+    /// </summary>
     public static int SinnerOf(int id) => id / 100 % 100;
+
+    /// <summary>A start-formation id resolved to the data SchemaCraft needs: its price, the
+    /// sinner slot it fills, and (for events) the keyword/association labels.</summary>
+    private readonly record struct ResolvedPersonality(
+        int Id, int Cost, int SinnerId, bool IsCustom,
+        IReadOnlyList<string> Keywords, IReadOnlyList<string> Associations);
+
+    /// <summary>
+    /// Official catalogue first, then the modded identities discovered on this machine.
+    /// Custom rows are only accepted when their <c>characterId</c> is one of the mode's
+    /// sinner ids (the client applies the same 1..12 filter when it builds its catalogue).
+    /// </summary>
+    private bool TryResolvePersonality(int personalityId, out ResolvedPersonality resolved)
+    {
+        var official = _tables.Personality(personalityId);
+        if (official is not null)
+        {
+            resolved = new ResolvedPersonality(personalityId, official.cost,
+                SinnerOf(personalityId), false, official.keywords, official.associations);
+            return true;
+        }
+
+        var custom = _custom.Find(personalityId);
+        if (custom is not null && IsKnownSinner(custom.characterId))
+        {
+            resolved = new ResolvedPersonality(personalityId, custom.cost, custom.characterId,
+                true, custom.keywords, custom.associations);
+            return true;
+        }
+
+        resolved = default;
+        return false;
+    }
+
+    private bool IsKnownSinner(int sinnerId)
+    {
+        if (sinnerId <= 0) return false;
+        var ids = _tables.Main?.sinnerIds;
+        return ids is { Count: > 0 } ? ids.Contains(sinnerId) : sinnerId <= 12;
+    }
+
+    /// <summary>Sinner slot for a personality id, official or modded. Only call this for
+    /// personality ids: E.G.O ids keep the official `SinnerOf` numbering.</summary>
+    private int SinnerOfPersonality(int personalityId)
+    {
+        if (_tables.Personality(personalityId) is not null) return SinnerOf(personalityId);
+        return _custom.Find(personalityId)?.characterId ?? SinnerOf(personalityId);
+    }
+
+    /// <summary>Keyword/association labels for a roster member, official or modded, used by
+    /// event picks (KEYWORD sync and SWAP-affiliation). Null when neither source knows the id.</summary>
+    private (IReadOnlyList<string> Keywords, IReadOnlyList<string> Associations)? LabelsOf(int personalityId)
+    {
+        if (TryResolvePersonality(personalityId, out var info))
+            return (info.Keywords, info.Associations);
+        return null;
+    }
 
     /// <summary>
     /// The automatic starter deck. The client validates it against `startPersonalitySelect`
@@ -1053,18 +1136,17 @@ public sealed class LimtoEngine
         return deck.personalityIds.ToList();
     }
 
-    private List<WireSinnerSlot> BuildRoster(Rng rng, List<int> personalityIds, int sync)
+    private List<WireSinnerSlot> BuildRoster(Rng rng, List<ResolvedPersonality> picks, int sync)
     {
         var sinners = new List<WireSinnerSlot>();
         var sinnerIds = _tables.Main?.sinnerIds is { Count: > 0 } ids
             ? ids
             : Enumerable.Range(1, 12).ToList();
         var bySinner = new Dictionary<int, int>();
-        foreach (var pid in personalityIds)
+        foreach (var pick in picks)
         {
-            var sinner = SinnerOf(pid);
-            if (sinner <= 0) continue;
-            bySinner.TryAdd(sinner, pid);
+            if (!IsKnownSinner(pick.SinnerId)) continue;
+            bySinner.TryAdd(pick.SinnerId, pick.Id);
         }
 
         var order = 1;
@@ -1633,7 +1715,7 @@ public sealed class LimtoEngine
 
     private void TakePersonality(RunState run, WirePackCard card, List<int>? dropSinnerIds)
     {
-        var sinnerId = card.sinnerId ?? SinnerOf(card.id);
+        var sinnerId = card.sinnerId ?? SinnerOfPersonality(card.id);
         var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId && s.personalityId != 0);
 
         // `RosterCapBySegment` (5/7/9/12/12): a card may only *join* while the roster is under
@@ -1682,9 +1764,9 @@ public sealed class LimtoEngine
         return caps[idx];
     }
 
-    private static void ConvertToShard(RunState run, WirePackCard card)
+    private void ConvertToShard(RunState run, WirePackCard card)
     {
-        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == (card.sinnerId ?? SinnerOf(card.id)));
+        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == (card.sinnerId ?? SinnerOfPersonality(card.id)));
         if (slot is not null) slot.shard += 1;
     }
 
@@ -2216,9 +2298,9 @@ public sealed class LimtoEngine
                     var keyword = keys[idx];
                     foreach (var sinner in run.sinners.Where(s => s.personalityId != 0))
                     {
-                        var row = _tables.Personality(sinner.personalityId);
-                        if (row is null) continue;
-                        if (!row.keywords.Contains(keyword, StringComparer.OrdinalIgnoreCase))
+                        var labels = LabelsOf(sinner.personalityId);
+                        if (labels is null) continue;
+                        if (!labels.Value.Keywords.Contains(keyword, StringComparer.OrdinalIgnoreCase))
                             continue;
                         var before = sinner.sync;
                         sinner.sync = Math.Clamp(sinner.sync + 1, 0, MaxSync);
@@ -2274,12 +2356,12 @@ public sealed class LimtoEngine
                     if (ids is null || idx < 0 || idx >= ids.Count) continue;
                     var sinner = run.sinners.FirstOrDefault(s => s.sinnerId == ids[idx]);
                     if (sinner is null || sinner.personalityId == 0) continue;
-                    var current = _tables.Personality(sinner.personalityId);
+                    var current = LabelsOf(sinner.personalityId);
                     var roster = run.sinners.Select(s => s.personalityId).ToHashSet();
                     var pool = (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
                         .Where(p => !roster.Contains(p.personalityId))
                         .Where(p => current is null || !p.associations.Intersect(
-                            current.associations, StringComparer.OrdinalIgnoreCase).Any())
+                            current.Value.Associations, StringComparer.OrdinalIgnoreCase).Any())
                         .ToList();
                     if (pool.Count == 0) continue;
                     var next = run.Rng.Pick(pool);
