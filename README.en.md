@@ -6,9 +6,9 @@
 
 [简体中文](README.md) · English
 
-[![Plugin version](https://img.shields.io/badge/plugin-v0.1.0-crimson)](https://github.com/HZBHZB1234/limto-schemacraft/releases/latest)
+[![Plugin version](https://img.shields.io/badge/plugin-v0.1.1-crimson)](https://github.com/HZBHZB1234/limto-schemacraft/releases/latest)
 [![Host](https://img.shields.io/badge/host-PortableLethe%20v0.1.10%20%2F%20OpenLethe%20v0.1.6-555555)](https://github.com/HZBHZB1234/PortableLethe)
-![Tests](https://img.shields.io/badge/tests-52%2F52-brightgreen)
+![Tests](https://img.shields.io/badge/tests-63%2F63-brightgreen)
 ![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib)-blueviolet)
 
 </div>
@@ -19,11 +19,25 @@
 
 Implements the SchemaCraft mode that the original private server never implemented: it adds the 15 API routes, so you can actually play SchemaCraft on your local server client.
 
+## Custom identities (Lethe mods)
+
+With custom-identity mods installed (`<mod>/custom_limbus_data/personality/*.json`), a manual
+start formation may include a custom identity: the server resolves its real `characterId` and
+client-matching cost from the local Lethe mods tree and fills the correct sinner slot. Automatic
+decks and pack/event pools still use official personalities only (a custom identity is a starting
+unit and can be replaced by an official card); custom E.G.O is not supported.
+
+- Mods root defaults to `Lethe\mods` under `MOD_FILES_DIR` (the game's `BepInEx\plugins`, exported
+  by PortableLethe); override with env `LIMTO_MODS_DIR` or config key `LimtoModsDir`.
+- The tree is read once per server process: restart the server after installing/removing a custom
+  identity mod, and finish or abandon a run before removing its mod.
+- Details and limits: [`docs/DRIFT.md`](docs/DRIFT.md) D-36 (Chinese).
+
 ## Install
 
 **Prerequisite**: [PortableLethe](https://github.com/HZBHZB1234/PortableLethe) is already installed and the private server has run at least once.
 
-1. Download `limto-schemacraft-0.1.0.zip` (84 KB, two DLLs) from [Releases](https://github.com/HZBHZB1234/limto-schemacraft/releases/latest)
+1. Download `limto-schemacraft-0.1.1.zip` (about 93 KB, two DLLs) from [Releases](https://github.com/HZBHZB1234/limto-schemacraft/releases/latest)
 2. Create a subfolder under the server's plugin directory and drop both DLLs in:
 
 ```

@@ -524,3 +524,36 @@ KEYWORD 包的 `REST` 槽不是"随便一个"：命中标签 40.9~52.0%，正好
    每个等级只有 4~71 张卡，还在抽样噪声内；表本身来自 17 933 张卡。
 5. **`room.packGrade`**：语料里它永远等于某个包的等级（min 52% / max 33% / 区间内 15%），
    我们取第一个包的等级；哪个包当"代表"没有更多证据。
+
+## D-36 · 自定义人格（Lethe mod）进入图式构筑 —— 已闭环
+
+**现象**：装了带自定义人格的 mod 后，手选/默认"直接编成"里带了自定义人格，点开始必弹
+59021，进不去图式构筑（`StartLimtoChess` 的 `startPersonalityIds` 里出现 `104970` 这类
+非官方 id）。
+
+**根因**：客户端 `LimtoCatalog.BuildLive` 从 **live** 的 `StaticDataManager._personalityList.list`
+建表（Lethe 把 `<mod>/custom_limbus_data/personality/*.json` 追加进静态表），
+`LimtoScenarioStartScreen` 的默认直编（`BuildDirectPicks`）和手选都会带上它们；而服务端
+`LimtoEngine.StartAsync` 只用 `schema-craft-catalog.json`（官方 197 行）查 id，查不到就返回
+`unknown personality`。另外 `SinnerOf(id)=id/100%100` 对自定义 id 不成立（`104970→49`，
+真实 `characterId=4`），只放宽校验会让它掉槽/错位。
+
+**修法**（v0.1.1）：
+- 新增 `CustomPersonalityIndex`：扫描 `<MOD_FILES_DIR>/Lethe/mods/<mod>/custom_limbus_data/personality/**/*.json`，
+  跳过 `DISABLED_`/`FULLDISABLED_`/缺依赖 mod 与 `excludedFilesList`，取 `id`、`characterId`、
+  `rank`、`season`、`updatedDate`、`skillKeywordList`、`associationList`；官方 id 优先，同 id 先到先得。
+  根目录依次取 `LIMTO_MODS_DIR`/`LimtoModsDir` → `LocalPaths.ModFilesDir/Lethe/mods` →
+  `LocalPaths.GameDir/BepInEx/plugins/Lethe/mods` → contentRoot 上两级猜测。
+- 自定义人格定价按客户端 `LimtoCatalog.AssignValueTiers/TableCost` 公式复刻：dials 的
+  `LimtoCatalog` 组（`SeasonStartDates` / `CostBySeasonRank3` / `CostDeltaByRank` /
+  `RegularCostDelta` / `MinCost` / `MaxCost` / `LcbCost`）；与官方目录全量对账 197/197 一致。
+  自定义人格缺省 `updatedDate=0` → 桶 0（base 3），缺省 `season=0` 按 regular 再 −1。
+- `StartAsync` 统一解析（官方优先、自定义次之）后再做手动编队校验（4 人 / 预算 6 / topcost
+  6 最多 1 / 同一罪人不得重复）；`BuildRoster` 按解析出的 `characterId` 归槽，基础 EGO 仍发
+  官方 `20N01`；事件 KEYWORD 同步与 SwapAffiliation 用自定义人格的
+  `skillKeywordList`/`associationList`（此前只认官方表）。
+- **不做**：自动编队（`RollLimtoChessAutoSelect`）仍只从官方目录抽；卡包/精英奖励/事件招募
+  池不投放自定义人格；不支持自定义 EGO。服务端进程内只加载一次 mods 目录，装/卸 mod 后需
+  重启服务端；进行中的局若卸载 mod，客户端报表/单位查找会因 live 目录缺该人格而失败。
+- 验证：`dotnet test` 63/63（新增 11 条：解析/跳过/成本全量对账/开局归槽/预算/同罪人/未知/整局）；
+  `tools/limto_smoke.py --start-ids 10101,10201,10301,104970` 可跑手编自定义人格整局冒烟。
