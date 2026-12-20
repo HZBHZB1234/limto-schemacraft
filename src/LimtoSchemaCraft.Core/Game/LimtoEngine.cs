@@ -100,6 +100,7 @@ public sealed class LimtoEngine
     {
         var snap = await _store.LoadAsync(ct).ConfigureAwait(false);
         RolloverDay(snap);
+        if (snap.run is not null) NormalizeRosterIdentity(snap.run);
         var result = new WireGetInfoResult
         {
             run = snap.run?.map is null ? null : Projection.RunInfo(snap.run),
@@ -922,6 +923,7 @@ public sealed class LimtoEngine
         if (runningId != 0 && snap.run.runningId != 0 && runningId != snap.run.runningId)
             return Reply.Fail(LimtoError.NoRun, $"runningId {runningId} does not match");
         if (seq != snap.run.seq) return Reply.Fail(LimtoError.SeqMismatch, "seq mismatch");
+        NormalizeRosterIdentity(snap.run);
         _outcome = new WireChoiceOutcome();
         var reply = body(snap.run);
         if (!reply.Ok) return reply; // nothing persisted: the request is a no-op
@@ -1012,6 +1014,94 @@ public sealed class LimtoEngine
     {
         if (_tables.Personality(personalityId) is not null) return SinnerOf(personalityId);
         return _custom.Find(personalityId)?.characterId ?? SinnerOf(personalityId);
+    }
+
+    /// <summary>
+    /// Authoritative sinner owner of a personality id, without trusting the wire's
+    /// <c>card.sinnerId</c> hint. Official rows use the id encoding; modded identities use the
+    /// Lethe mod's <c>characterId</c>. Unknown ids are not treated as ownable so normalization
+    /// never deletes an identity whose mod is temporarily missing.
+    /// </summary>
+    private bool TryPersonalityOwner(int personalityId, out int sinnerId)
+    {
+        if (_tables.Personality(personalityId) is not null)
+        {
+            sinnerId = SinnerOf(personalityId);
+            return IsKnownSinner(sinnerId);
+        }
+
+        var custom = _custom.Find(personalityId);
+        if (custom is not null && IsKnownSinner(custom.characterId))
+        {
+            sinnerId = custom.characterId;
+            return true;
+        }
+
+        sinnerId = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// A roster slot belongs to one sinner for the whole run. The id of its personality (and of
+    /// every E.G.O in it) must therefore name that same owner. Older saves could contain a
+    /// personality recruited into the first empty slot without moving the slot's sinnerId; this
+    /// restores the invariant: the personality returns to its owner's slot, a stray copy is
+    /// dropped, E.G.Os keep their own sinner's slot and foreign-owner E.G.Os are removed.
+    /// </summary>
+    private void NormalizeRosterIdentity(RunState run)
+    {
+        // Pick the personality that should stay for each owner. A row that is already correct
+        // wins over a misplaced duplicate; otherwise the first misplaced copy is repaired.
+        var chosen = new Dictionary<int, (int PersonalityId, int Sync, int Order)>();
+        var unknown = new Dictionary<int, (int PersonalityId, int Sync, int Order)>();
+        foreach (var slot in run.sinners.OrderBy(s => s.sinnerId))
+        {
+            if (slot.personalityId == 0) continue;
+            if (!TryPersonalityOwner(slot.personalityId, out var owner))
+            {
+                // Missing mod: keep its data where it is instead of erasing it.
+                unknown[slot.sinnerId] = (slot.personalityId, slot.sync, slot.order);
+                continue;
+            }
+            if (!chosen.ContainsKey(owner) || slot.sinnerId == owner)
+                chosen[owner] = (slot.personalityId, slot.sync, slot.order);
+        }
+
+        foreach (var slot in run.sinners)
+        {
+            slot.personalityId = 0;
+            slot.sync = 0;
+            slot.order = 0;
+        }
+
+        foreach (var (owner, picked) in chosen)
+        {
+            var home = run.sinners.FirstOrDefault(s => s.sinnerId == owner);
+            if (home is null) continue;
+            home.personalityId = picked.PersonalityId;
+            home.sync = picked.Sync;
+            home.order = picked.Order;
+        }
+
+        foreach (var (sinnerId, saved) in unknown)
+        {
+            var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId && s.personalityId == 0);
+            if (slot is null) continue;
+            slot.personalityId = saved.PersonalityId;
+            slot.sync = saved.Sync;
+            slot.order = saved.Order;
+        }
+
+        foreach (var slot in run.sinners)
+        {
+            if (slot.egos is { Count: > 0 })
+                slot.egos.RemoveAll(e => SinnerOf(e.egoId) != slot.sinnerId);
+            if (slot.personalityId != 0 && slot.egos is not { Count: > 0 })
+                slot.egos = new List<WireEgoSlot>
+                {
+                    new() { egoId = BaseEgoOf(slot.sinnerId), level = 3 },
+                };
+        }
     }
 
     /// <summary>Keyword/association labels for a roster member, official or modded, used by
@@ -1715,19 +1805,19 @@ public sealed class LimtoEngine
 
     private void TakePersonality(RunState run, WirePackCard card, List<int>? dropSinnerIds)
     {
-        var sinnerId = card.sinnerId ?? SinnerOfPersonality(card.id);
-        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId && s.personalityId != 0);
+        NormalizeRosterIdentity(run);
+        // `card.id` owns the identity; a stale card.sinnerId must not plant a personality in a
+        // different sinner's row and then seed that row's base E.G.O into the wrong unit.
+        if (!TryPersonalityOwner(card.id, out var sinnerId)) return;
+        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId);
+        if (slot is null) return;
 
         // `RosterCapBySegment` (5/7/9/12/12): a card may only *join* while the roster is under
         // the current segment's cap. Replacing or upgrading an existing member is always fine.
         // Without the cap the whole 12-slot roster could be filled from section 1, which made
         // the early game much stronger than the wire's.
-        if (slot is null)
-        {
-            if (run.sinners.Count(s => s.personalityId != 0) >= RosterCap(run)) return;
-            slot = run.sinners.FirstOrDefault(s => s.personalityId == 0);
-        }
-        if (slot is null) return;
+        if (slot.personalityId == 0 &&
+            run.sinners.Count(s => s.personalityId != 0) >= RosterCap(run)) return;
 
         if (slot.personalityId == card.id)
         {
@@ -1749,10 +1839,15 @@ public sealed class LimtoEngine
         });
         slot.personalityId = card.id;
         slot.sync = Math.Clamp(card.sync ?? 1, 1, MaxSync);
+        slot.egos?.RemoveAll(e => SinnerOf(e.egoId) != slot.sinnerId);
         if (slot.egos is not { Count: > 0 })
             slot.egos = new List<WireEgoSlot> { new() { egoId = BaseEgoOf(slot.sinnerId), level = 3 } };
         if (slot.order == 0)
-            slot.order = run.sinners.Count(s => s.order > 0) + 1;
+            slot.order = run.sinners
+                .Where(s => s.order > 0)
+                .Select(s => s.order)
+                .DefaultIfEmpty(0)
+                .Max() + 1;
     }
 
     /// <summary>`RosterCapBySegment` for the current segment (last entry past the table).</summary>
@@ -1766,15 +1861,21 @@ public sealed class LimtoEngine
 
     private void ConvertToShard(RunState run, WirePackCard card)
     {
-        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == (card.sinnerId ?? SinnerOfPersonality(card.id)));
+        if (!TryPersonalityOwner(card.id, out var sinnerId)) return;
+        var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId);
         if (slot is not null) slot.shard += 1;
     }
 
-    private static void EquipEgo(RunState run, WirePackCard card)
+    private void EquipEgo(RunState run, WirePackCard card)
     {
-        var sinnerId = card.sinnerId ?? SinnerOf(card.id);
+        NormalizeRosterIdentity(run);
+        // E.G.O ids use the official owner encoding; card.sinnerId is only a wire hint and may
+        // be stale. Equipping by the id keeps Yi Sang's 20101 out of Ryoshu's E.G.O list.
+        var sinnerId = SinnerOf(card.id);
+        if (!IsKnownSinner(sinnerId)) return;
         var slot = run.sinners.FirstOrDefault(s => s.sinnerId == sinnerId);
         if (slot is null) return;
+        slot.egos?.RemoveAll(e => SinnerOf(e.egoId) != slot.sinnerId);
         if (slot.egos is { } owned && owned.Any(e => e.egoId == card.id)) return;
         (slot.egos ??= new List<WireEgoSlot>()).Add(new WireEgoSlot { egoId = card.id, level = _unownedLevel });
     }
@@ -1868,7 +1969,9 @@ public sealed class LimtoEngine
                 {
                     cardType = cards[pick].cardType,
                     id = cards[pick].id,
-                    sinnerId = cards[pick].sinnerId,
+                    sinnerId = cards[pick].cardType == LimtoCardType.Personality
+                        ? (TryPersonalityOwner(cards[pick].id, out var owner) ? owner : cards[pick].sinnerId)
+                        : SinnerOf(cards[pick].id),
                     sync = cards[pick].sync,
                     outcome = option.type == LimtoRewardOptionType.ChangePersonality
                         ? "CHANGE" : "NEW",
@@ -2360,6 +2463,7 @@ public sealed class LimtoEngine
                     var roster = run.sinners.Select(s => s.personalityId).ToHashSet();
                     var pool = (_tables.Catalog?.personalityList ?? new List<PersonalityRow>())
                         .Where(p => !roster.Contains(p.personalityId))
+                        .Where(p => SinnerOf(p.personalityId) == sinner.sinnerId)
                         .Where(p => current is null || !p.associations.Intersect(
                             current.Value.Associations, StringComparer.OrdinalIgnoreCase).Any())
                         .ToList();
